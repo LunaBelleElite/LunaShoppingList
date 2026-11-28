@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Questions and help on Discord
+    url: https://discord.gg/64Gg9qdgsT
+    about: Prefer to talk it through? The LunaPrograms Discord has a support channel for how-do-I questions and a bug-reports channel for things that are actually broken. Look in the FF14 Plugins section.

@@ -217,6 +217,12 @@ The form asks for your plugin and Dalamud versions and what you did. If you can,
 paste the lines from `/xllog` around the time it went wrong. That's usually what
 turns "it broke" into something I can chase down.
 
+Would rather talk it through? Come find me on the
+[LunaPrograms Discord](https://discord.gg/64Gg9qdgsT). The FF14 Plugins section
+has a support channel for how-do-I questions and a bug-reports channel for
+things that are actually broken. The luna-shopping-list channel is for chatting
+about this plugin.
+
 ## Licence and credits
 
 Luna Shopping List is free software under the GNU Affero General Public License

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0.1 - 2026-11-28
+
+- The README and the New issue page now link to the LunaPrograms Discord, if you'd rather talk things through.
+- Nothing changed in how the plugin works.
+
 ## 1.0.0.0 - 2026-11-27
 
 - This is the first full release.
