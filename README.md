@@ -10,8 +10,8 @@ yourself, or let it suggest the plan with the fewest worlds for what you're
 willing to spend. It also counts what you already own and can leave that off the
 bill, and it reads and writes Teamcraft, Artisan and Allagan Tools lists.
 
-It never travels and never buys anything. It tells you where to go. If you have
-Lifestream, clicking a world name asks Lifestream to take you there.
+It never buys anything for you. If you have Lifestream, clicking a world name
+asks Lifestream to take you there.
 
 I use it for my own crafting and fix bugs as I hit them. If you find one, open
 an issue here and say what you did.

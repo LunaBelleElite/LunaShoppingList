@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0.2 - 2026-11-28
+
+- The footnote at the bottom of the list and results windows was reworded.
+- A line in the README was reworded.
+
 ## 1.0.0.1 - 2026-11-28
 
 - The README and the New issue page now link to the LunaPrograms Discord, if you'd rather talk things through.

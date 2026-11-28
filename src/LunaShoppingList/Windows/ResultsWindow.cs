@@ -13,7 +13,7 @@ public sealed class ResultsWindow : Window
     /// <summary>A listing last reviewed longer ago than this is marked stale.</summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
 
-    private const string Footnote = "Prices are from Universalis, exclude market tax, and may be out of date. This plugin never travels on its own. A click on a world name only asks Lifestream to go there. Listings are bought whole, so the plan can buy more than you need.";
+    private const string Footnote = "Prices are from Universalis, exclude market tax, and may be out of date. A click on a world name asks Lifestream to go there. Listings are bought whole, so the plan can buy more than you need.";
     private const int StackSizesShown = 4;
     private const string SurplusTip = "Listings are bought whole, so you end up with some extra.";
     private const string EstimateTip = "This world has too many listings to solve exactly, so the stacks chosen may not be the cheapest.";

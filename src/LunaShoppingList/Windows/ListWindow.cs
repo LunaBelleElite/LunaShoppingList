@@ -17,7 +17,7 @@ public sealed class ListWindow : Window, IDisposable
     private const string GoalsPendingText = "Goal materials aren't loaded yet. They'll appear once recipe data has loaded.";
     private const string RecipesFailedText = "Recipe data could not be loaded. Check /xllog, then try again.";
     private const string GoalsPendingBuildTooltip = "Waiting for recipe data. The goals' materials are not loaded yet.";
-    private const string FootnoteText = "Prices are from Universalis, exclude market tax, and may be out of date. This plugin never travels on its own. A click on a world name only asks Lifestream to go there.";
+    private const string FootnoteText = "Prices are from Universalis, exclude market tax, and may be out of date. A click on a world name asks Lifestream to go there.";
     private const string OpenedText = "Opened the results in their own window.";
     private const string TicksChangedText = "Ticks changed while prices were loading. Press Find prices again.";
     private const string BuyOnlyLabel = "Buy only what I lack";
