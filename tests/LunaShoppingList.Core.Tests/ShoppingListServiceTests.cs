@@ -27,6 +27,7 @@ public class ShoppingListServiceTests
     private sealed class FakeWorlds(WorldInfo? current) : IWorldData
     {
         public WorldInfo? CurrentWorld { get; } = current;
+        public WorldInfo? HomeWorld => CurrentWorld;
         public IReadOnlyList<WorldInfo> AllWorlds { get; } = All;
     }
 

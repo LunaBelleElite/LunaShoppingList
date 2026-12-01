@@ -138,6 +138,7 @@ public class RedesignPipelineTests
     private sealed class FakeWorlds(Fx fx) : IWorldData
     {
         public WorldInfo? CurrentWorld { get; } = fx.Current;
+        public WorldInfo? HomeWorld => CurrentWorld;
         public IReadOnlyList<WorldInfo> AllWorlds { get; } = fx.Games;
     }
 

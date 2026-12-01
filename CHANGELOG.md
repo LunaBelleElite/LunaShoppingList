@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0.1 - 2026-11-30
+
+- The "Selling on" list now shows every world the market board can price, across all regions, in one A to Z list.
+- It no longer shows the game's test worlds, which the market board has no prices for.
+
+## 1.1.0.0 - 2026-11-30
+
+- The results window now shows what your finished items sell for and what you make on them, for Artisan lists, Allagan Tools craft lists and My shopping lists with goals.
+- Under "Your choices" you pick the world you sell on, which starts as your home world and is remembered, and whether to price HQ or NQ. You get the sale total and your profit after the 5% market tax and before it.
+- Each item is priced at the lowest listing of that quality on that world, minus 1 gil. If an item has no listing of that quality there, the line names it and shows no profit.
+- Pasted and Teamcraft lists don't show a profit line.
+
 ## 1.0.0.2 - 2026-11-28
 
 - The footnote at the bottom of the list and results windows was reworded.

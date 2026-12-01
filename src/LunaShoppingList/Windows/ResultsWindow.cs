@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
@@ -8,7 +9,7 @@ using LunaShoppingList.Core;
 namespace LunaShoppingList.Windows;
 
 /// <summary>The results of a Build for one list: per item the total needed and a choice of worlds, plus the route and the trade-off between worlds and gil.</summary>
-public sealed class ResultsWindow : Window
+public sealed class ResultsWindow : Window, IDisposable
 {
     /// <summary>A listing last reviewed longer ago than this is marked stale.</summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
@@ -37,6 +38,10 @@ public sealed class ResultsWindow : Window
     private readonly OwnedItemsService owned;
     private readonly LifestreamService lifestream;
     private readonly Action<string> onClosed;
+    private readonly IWorldData worlds;
+    private readonly Configuration config;
+    private readonly IUniversalisClient priceClient;
+    private readonly Func<uint, bool> isMarketable;
 
     // The left pane lists items in the order the route visits them (first world first, then down each world's lines), so it reads the
     // same as the route on the right. Items the plan buys nowhere come last, in the book's order. Rebuilt when the route changes, but
@@ -76,6 +81,34 @@ public sealed class ResultsWindow : Window
     private bool dirty = true;
     private bool closedReported;
 
+    // The profit line. The finished items that can be sold (empty hides the whole line), the selling world, and the prices fetched for it.
+    // A fetch runs on a background task that touches none of this: it hands its outcome over under profitGate, tagged with the
+    // generation it was started for, and Draw picks it up on the UI thread only while that generation is still current.
+    private IReadOnlyList<Requirement> sellableFinals = Array.Empty<Requirement>();
+    private readonly object profitGate = new();
+    private int fetchGeneration;
+    private CancellationTokenSource? fetchCts;
+    private (int Generation, IReadOnlyList<ItemListings>? Listings)? pendingFetch;
+    private WorldInfo? sellingWorld;
+    private IReadOnlyList<ItemListings>? sellingListings;
+    private bool fetching;
+    private bool fetchFailed;
+    private IReadOnlyList<WorldInfo>? sellingChoices;
+    // The Universalis data centers, used to drop worlds it cannot price (the game's test cloud worlds) from the selling-world box.
+    // Null until the lookup lands (or if it failed): the box then shows every public world. Fetched on a background task that
+    // publishes under profitGate, tagged with dcGeneration so a closed window drops a late answer.
+    private IReadOnlyList<UniversalisDataCenter>? knownDataCenters;
+    private (int Generation, IReadOnlyList<UniversalisDataCenter> Value)? pendingDataCenters;
+    private int dcGeneration;
+    private bool dcFetching;
+    private CancellationTokenSource? dcCts;
+    // The last profit result and what it was computed from; recomputed only when one of these changes.
+    private ProfitResult? profit;
+    private long profitCost;
+    private bool profitHq;
+    private IReadOnlyList<ItemListings>? profitListings;
+    private IReadOnlyList<Requirement>? profitFinals;
+
     // The trade-off control: the options for the current book, the remembered budget (gil), the slider's value in the active unit,
     // and the option currently applied (null once the user edits a quantity by hand).
     private IReadOnlyList<PlanOption> planOptions = Array.Empty<PlanOption>();
@@ -99,7 +132,7 @@ public sealed class ResultsWindow : Window
     /// Creates the window. <paramref name="key"/> is the list's key (also used for the window id), <paramref name="onClosed"/> is called
     /// with it when the user closes the window.
     /// </summary>
-    internal ResultsWindow(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, Action<string> onClosed)
+    internal ResultsWindow(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, IUniversalisClient priceClient, Func<uint, bool> isMarketable, Action<string> onClosed)
         : base(title + "###lsl-results-" + key)
     {
         this.key = key;
@@ -108,12 +141,17 @@ public sealed class ResultsWindow : Window
         this.lifestream = lifestream;
         this.dataCenterOf = dataCenterOf;
         this.onClosed = onClosed;
+        this.worlds = worlds;
+        this.config = config;
+        this.priceClient = priceClient;
+        this.isMarketable = isMarketable;
         this.book = book;
         Size = new Vector2(900, 640);
         SizeCondition = ImGuiCond.FirstUseEver;
         // Escape must not close the window while the user is typing in a quantity box.
         RespectCloseHotkey = false;
         Commit(Compute(book, options, context));
+        StartFetch();
     }
 
     /// <summary>
@@ -126,6 +164,7 @@ public sealed class ResultsWindow : Window
         Commit(Compute(book, options, context));
         refreshNotice = true;
         lifestreamNote = string.Empty;
+        StartFetch();
     }
 
     /// <summary>Everything derived from one book, computed without touching the window's fields.</summary>
@@ -164,6 +203,7 @@ public sealed class ResultsWindow : Window
         notOnMarketText = newNotOnMarketText;
         coveredText = newCoveredText;
         context = c.Context;
+        sellableFinals = c.Context.Finals.Where(f => f.Quantity > 0 && isMarketable(f.ItemId)).ToList();
         book = c.Book;
         planOptions = c.Options;
         applied = c.Applied;
@@ -234,6 +274,160 @@ public sealed class ResultsWindow : Window
             return;
         closedReported = true;
         onClosed(key);
+    }
+
+    /// <summary>Cancels a running price lookup and makes any late outcome stale. Safe to call twice.</summary>
+    public void Dispose()
+    {
+        lock (profitGate)
+        {
+            fetchGeneration++;
+            pendingFetch = null;
+            try { fetchCts?.Cancel(); } catch (ObjectDisposedException) { }
+            fetchCts = null;
+            dcGeneration++;
+            pendingDataCenters = null;
+            try { dcCts?.Cancel(); } catch (ObjectDisposedException) { }
+            dcCts = null;
+        }
+    }
+
+    /// <summary>
+    /// The world to sell on: the saved choice if it is one of the worlds the box offers (see <see cref="SellingWorldChoices"/>),
+    /// otherwise the home world, otherwise none.
+    /// </summary>
+    private WorldInfo? ResolveSellingWorld() =>
+        SellingWorldChoices.Resolve(CurrentSellingChoices() ?? [], config.SellingWorldId, worlds.HomeWorld);
+
+    private IReadOnlyList<WorldInfo>? CurrentSellingChoices() => sellingChoices ??= BuildSellingChoices();
+
+    /// <summary>
+    /// Starts the data-center lookup unless the answer is already known or one is running. UI thread only. The task touches no window
+    /// field and no ImGui; a failure leaves the box on the unfiltered list, and the next price fetch or Retry tries again.
+    /// </summary>
+    private void StartDataCenterFetch()
+    {
+        int gen;
+        CancellationTokenSource source;
+        lock (profitGate)
+        {
+            if (knownDataCenters != null || dcFetching)
+                return;
+            gen = dcGeneration;
+            source = new CancellationTokenSource();
+            dcCts = source;
+            dcFetching = true;
+        }
+
+        var token = source.Token;
+        _ = Task.Run(async () =>
+        {
+            IReadOnlyList<UniversalisDataCenter>? result = null;
+            try
+            {
+                result = await priceClient.GetDataCentersAsync(token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // cancelled or failed: the box keeps the unfiltered list
+            }
+            lock (profitGate)
+            {
+                if (dcGeneration == gen)
+                {
+                    dcFetching = false;
+                    if (result is { Count: > 0 })
+                        pendingDataCenters = (gen, result);
+                }
+            }
+            source.Dispose();
+        });
+    }
+
+    /// <summary>On the UI thread: takes a finished data-center lookup, rebuilds the box's worlds and re-resolves the selling world.</summary>
+    private void TakePendingDataCenters()
+    {
+        IReadOnlyList<UniversalisDataCenter> arrived;
+        lock (profitGate)
+        {
+            if (pendingDataCenters is not { } p || p.Generation != dcGeneration)
+                return;
+            pendingDataCenters = null;
+            arrived = p.Value;
+        }
+        knownDataCenters = arrived;
+        sellingChoices = null;
+        // A saved world the filtered box no longer offers falls back to home, which needs its own price lookup.
+        if (ResolveSellingWorld()?.Id != sellingWorld?.Id)
+            StartFetch();
+    }
+
+    /// <summary>
+    /// Starts (or restarts) the price lookup for the selling world, cancelling the one before it. UI thread only. The task works on
+    /// snapshots (the finals, the world name) and never touches ImGui or window fields; it publishes through profitGate.
+    /// No listing-age filter is applied on the selling world: the player wants the real lowest price there, however old.
+    /// </summary>
+    private void StartFetch()
+    {
+        StartDataCenterFetch();
+        sellingWorld = ResolveSellingWorld();
+        sellingListings = null;
+        fetchFailed = false;
+        int gen;
+        CancellationTokenSource source;
+        lock (profitGate)
+        {
+            gen = ++fetchGeneration;
+            pendingFetch = null;
+            try { fetchCts?.Cancel(); } catch (ObjectDisposedException) { }
+            fetchCts = null;
+            fetching = false;
+            if (sellableFinals.Count == 0 || sellingWorld == null)
+                return;
+            source = new CancellationTokenSource();
+            fetchCts = source;
+            fetching = true;
+        }
+
+        var finals = sellableFinals;
+        var worldName = sellingWorld.Name;
+        var token = source.Token;
+        _ = Task.Run(async () =>
+        {
+            (int, IReadOnlyList<ItemListings>?)? outcome;
+            try
+            {
+                outcome = (gen, await SellingPrices.FetchAsync(priceClient, finals, isMarketable, worldName, token).ConfigureAwait(false));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                outcome = null; // superseded or closed: nobody is waiting for it
+            }
+            catch (Exception)
+            {
+                outcome = (gen, null); // the window shows "Couldn't get prices" with a Retry button
+            }
+            lock (profitGate)
+            {
+                if (fetchGeneration == gen && outcome != null)
+                    pendingFetch = outcome;
+            }
+            source.Dispose();
+        });
+    }
+
+    /// <summary>On the UI thread: takes a finished lookup's outcome if it still belongs to the current generation.</summary>
+    private void TakePendingFetch()
+    {
+        lock (profitGate)
+        {
+            if (pendingFetch is not { } p || p.Generation != fetchGeneration)
+                return;
+            pendingFetch = null;
+            fetching = false;
+            sellingListings = p.Listings;
+            fetchFailed = p.Listings == null;
+        }
     }
 
     private string Name(uint itemId)
@@ -425,6 +619,112 @@ public sealed class ResultsWindow : Window
         ImGui.Checkbox("Show item list", ref showItems);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Untick to hide the per-item prices and show only the route.");
+
+        DrawProfit(s.GrandTotal);
+    }
+
+    private void DrawProfit(long planCost)
+    {
+        if (sellableFinals.Count == 0)
+            return;
+        TakePendingDataCenters();
+        TakePendingFetch();
+
+        ImGui.TextDisabled("Selling on");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(200f * ImGuiHelpers.GlobalScale);
+        var preview = sellingWorld == null ? "Pick a world" : WorldLabel(sellingWorld);
+        if (ImGui.BeginCombo("##sellingWorld", preview))
+        {
+            try
+            {
+                foreach (var w in CurrentSellingChoices() ?? [])
+                {
+                    if (ImGui.Selectable(WorldLabel(w) + "###sw" + w.Id, sellingWorld?.Id == w.Id) && sellingWorld?.Id != w.Id)
+                    {
+                        config.SellingWorldId = worlds.HomeWorld?.Id == w.Id ? 0u : w.Id;
+                        config.Save();
+                        StartFetch();
+                    }
+                }
+            }
+            finally
+            {
+                ImGui.EndCombo();
+            }
+        }
+        ImGui.SameLine();
+        if (ImGui.RadioButton("HQ###profitHq", config.ProfitHq) && !config.ProfitHq)
+        {
+            config.ProfitHq = true;
+            config.Save();
+        }
+        ImGui.SameLine();
+        if (ImGui.RadioButton("NQ###profitNq", !config.ProfitHq) && config.ProfitHq)
+        {
+            config.ProfitHq = false;
+            config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Which listings the finished items are priced from. An item that cannot be HQ always uses NQ.");
+
+        if (sellingWorld == null)
+        {
+            ImGui.TextDisabled("Pick the world you sell on");
+            return;
+        }
+        if (fetching)
+        {
+            ImGui.TextDisabled($"Looking up prices on {sellingWorld.Name}...");
+            return;
+        }
+        if (fetchFailed || sellingListings == null)
+        {
+            ImGui.TextColored(Red, $"Couldn't get prices for {sellingWorld.Name}.");
+            ImGui.SameLine();
+            if (ImGui.Button("Retry###profitRetry"))
+                StartFetch();
+            return;
+        }
+
+        var hq = config.ProfitHq;
+        if (profit == null || profitCost != planCost || profitHq != hq
+            || !ReferenceEquals(profitListings, sellingListings) || !ReferenceEquals(profitFinals, sellableFinals))
+        {
+            profit = ProfitCalculator.Compute(sellableFinals, sellingListings, hq, items.CanBeHq, planCost);
+            profitCost = planCost;
+            profitHq = hq;
+            profitListings = sellingListings;
+            profitFinals = sellableFinals;
+        }
+
+        if (!profit.TotalsAvailable)
+        {
+            var names = string.Join(", ", profit.Unpriced.Select(Name));
+            ImGui.TextWrapped($"No {(hq ? "HQ" : "NQ")} listings on {sellingWorld.Name} for {names}, so there is no profit to show.");
+            return;
+        }
+        ImGui.TextUnformatted($"Sells for {profit.Revenue:N0} gil.");
+        ProfitLine("Profit after market tax", profit.ProfitAfterTax!.Value);
+        ProfitLine("Profit before tax", profit.ProfitBeforeTax!.Value);
+    }
+
+    private static void ProfitLine(string label, long gil)
+    {
+        var text = $"{label}: {gil:N0} gil.";
+        if (gil < 0)
+            ImGui.TextColored(Red, text);
+        else
+            ImGui.TextUnformatted(text);
+    }
+
+    private string WorldLabel(WorldInfo w) => worlds.HomeWorld?.Id == w.Id ? w.Name + " (home)" : w.Name;
+
+    /// <summary>The worlds the box offers (<see cref="SellingWorldChoices.Build"/>), kept once the game has some; an empty list is not kept, so a later frame tries again.</summary>
+    private IReadOnlyList<WorldInfo>? BuildSellingChoices()
+    {
+        var list = SellingWorldChoices.Build(worlds.AllWorlds, knownDataCenters);
+        return list.Count == 0 ? null : list;
     }
 
     /// <summary>Puts the next widget, <paramref name="nextWidth"/> wide, on the same line when it fits in the window, otherwise leaves it to wrap onto a new line.</summary>

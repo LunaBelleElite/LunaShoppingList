@@ -10,6 +10,7 @@ public class ShoppingSessionIncludesTests
     {
         public string GetName(uint itemId) => "Item " + itemId;
         public bool IsCrystalLike(uint itemId) => itemId == Crystal;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) => null;
     }
 

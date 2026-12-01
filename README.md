@@ -155,6 +155,13 @@ The columns:
   gil subtotal. Click an item name to copy it for the market board search.
 - Click a world name, in the route or in an open item, to ask Lifestream to take
   you there. If it can't go, Lifestream tells you in the game.
+- Under **Your choices**, a list you craft from shows what the finished items sell for
+  and your profit. Pick the world you sell on, which starts as your home world,
+  and whether to price HQ or NQ. You get the profit after the 5% market tax and
+  before it, and it follows the plan as you change worlds. Each item is priced at
+  the lowest listing on that world minus 1 gil, and every one is assumed to sell.
+  If an item has no listing of that quality there, it names the item and shows no
+  profit. Pasted and Teamcraft lists don't show it.
 - The **Age** column marks a listing stale when it's over a day old.
 - Press Find prices again to refresh. Quantities you typed are reset, and the
   budget stays.
@@ -193,7 +200,8 @@ data, and it hasn't been tried on them.
 ## Why the numbers can be a little off
 
 Universalis is built from what other players upload, so a listing can be gone by
-the time you get there. Prices leave out market tax.
+the time you get there. The profit line also assumes every finished item
+sells at its price, which a slow market won't do.
 
 ## What you need
 

@@ -118,6 +118,8 @@ public sealed class LuminaItemInfo : IItemInfo, IItemCatalog
     public bool IsCrystalLike(uint itemId)
         => items.TryGetRow(itemId, out var row) && row.ItemUICategory.RowId == CrystalUiCategoryId;
 
+    public bool CanBeHq(uint itemId) => items.TryGetRow(itemId, out var row) && row.CanBeHq;
+
     public uint? FindByName(string name)
     {
         if (string.IsNullOrWhiteSpace(name))

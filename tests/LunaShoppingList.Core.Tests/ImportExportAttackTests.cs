@@ -14,6 +14,7 @@ public class ImportExportAttackTests
     {
         public string GetName(uint itemId) => "Item #" + itemId;
         public bool IsCrystalLike(uint itemId) => false;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) => name.Equals("Iron Ore", StringComparison.OrdinalIgnoreCase) ? 5111u : null;
     }
 
@@ -324,6 +325,7 @@ public class ImportExportAttackTests
     {
         public string GetName(uint itemId) => "Item #" + itemId;
         public bool IsCrystalLike(uint itemId) => false;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) { seen.Add(name); return null; }
     }
 

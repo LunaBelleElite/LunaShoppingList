@@ -14,6 +14,7 @@ public class NotOnMarketTests
     private sealed class FakeWorlds : IWorldData
     {
         public WorldInfo? CurrentWorld => A1;
+        public WorldInfo? HomeWorld => CurrentWorld;
         public IReadOnlyList<WorldInfo> AllWorlds { get; } = [A1];
     }
 

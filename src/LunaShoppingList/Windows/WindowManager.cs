@@ -17,8 +17,11 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private readonly IArtisanListSource artisan;
     private readonly IItemInfo items;
     private readonly IRecipeLookup recipes;
+    private readonly IRecipeData recipeData;
     private readonly IWorldData worlds;
     private readonly ShoppingListService service;
+    // A second Universalis client with no cache, so choosing the selling world again always fetches fresh prices.
+    private readonly IUniversalisClient sellingPrices;
     private readonly MaterialsCalculator calc;
     private readonly OwnedItemsService owned;
     private readonly LifestreamService lifestream;
@@ -36,15 +39,17 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private int pasteCounter;
 
     public WindowManager(WindowSystem windowSystem, Configuration config, IArtisanListSource artisan, IItemInfo items,
-        IRecipeLookup recipes, IWorldData worlds, ShoppingListService service, MaterialsCalculator calc, OwnedItemsService owned, LifestreamService lifestream, IItemSources sources, IDropSources drops, IPluginLog log)
+        IRecipeLookup recipes, IRecipeData recipeData, IWorldData worlds, ShoppingListService service, IUniversalisClient sellingPrices, MaterialsCalculator calc, OwnedItemsService owned, LifestreamService lifestream, IItemSources sources, IDropSources drops, IPluginLog log)
     {
         WindowSystem = windowSystem;
         this.config = config;
         this.artisan = artisan;
         this.items = items;
         this.recipes = recipes;
+        this.recipeData = recipeData;
         this.worlds = worlds;
         this.service = service;
+        this.sellingPrices = sellingPrices;
         this.calc = calc;
         this.owned = owned;
         this.lifestream = lifestream;
@@ -122,18 +127,19 @@ internal sealed class WindowManager : IWindowHost, IDisposable
 
     /// <summary>
     /// Opens a window for ingredients worked out from another plugin's list, titled with that list's name. Each call makes a new window.
+    /// <paramref name="finals"/> are the list's goals that have a recipe, kept for the profit line.
     /// The ingredients are already raw materials, so the 'Untick crafted items when a list opens' setting does not apply to it.
     /// </summary>
-    public void OpenFromCraftList(string name, IReadOnlyList<Requirement> requirements)
+    public void OpenFromCraftList(string name, IReadOnlyList<Requirement> requirements, IReadOnlyList<Requirement> finals)
     {
         var n = ++pasteCounter;
-        AddList("paste-" + n, string.IsNullOrWhiteSpace(name) ? $"Allagan Tools list ({n})" : name, null, requirements, null);
+        AddList("paste-" + n, string.IsNullOrWhiteSpace(name) ? $"Allagan Tools list ({n})" : name, null, requirements, null, finals);
     }
 
-    private void AddList(string key, string title, int? artisanListId, IReadOnlyList<Requirement>? requirements, string? customListId)
+    private void AddList(string key, string title, int? artisanListId, IReadOnlyList<Requirement>? requirements, string? customListId, IReadOnlyList<Requirement>? finals = null)
     {
         var session = new ShoppingSession(calc, items);
-        var window = new ListWindow(key, title, artisanListId, requirements, customListId, config, session, artisan, items, recipes, worlds, service, owned, sources, drops, this, log);
+        var window = new ListWindow(key, title, artisanListId, requirements, customListId, finals, config, session, artisan, items, recipes, recipeData, worlds, service, owned, sources, drops, this, log);
         listWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
@@ -149,7 +155,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
             existing.BringToFront();
             return;
         }
-        var window = new ResultsWindow(key, title + ResultsTitleSuffix, book, options, context, items, owned, lifestream, DataCenterOf, OnResultsClosed);
+        var window = new ResultsWindow(key, title + ResultsTitleSuffix, book, options, context, items, owned, lifestream, DataCenterOf, worlds, config, sellingPrices, service.IsMarketable, OnResultsClosed);
         resultsWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
@@ -180,6 +186,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private void OnResultsClosed(string key)
     {
         if (!resultsWindows.Remove(key, out var window)) return;
+        window.Dispose();
         pending.Enqueue(() => WindowSystem.RemoveWindow(window));
     }
 
@@ -247,6 +254,8 @@ internal sealed class WindowManager : IWindowHost, IDisposable
             DisposeQuietly(w);
         closingWindows.Clear();
         listWindows.Clear();
+        foreach (var r in resultsWindows.Values)
+            r.Dispose();
         resultsWindows.Clear();
         WindowSystem.RemoveAllWindows();
     }

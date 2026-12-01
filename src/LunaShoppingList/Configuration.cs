@@ -40,6 +40,12 @@ public sealed class Configuration : IPluginConfiguration
 
     internal const int MaxListingAgeHoursLimit = 720;
 
+    /// <summary>World whose market the profit line sells on; 0 means the character's home world. A settings file without the member loads as 0.</summary>
+    public uint SellingWorldId { get; set; }
+
+    /// <summary>When true, the profit line prices the finished items as high quality where they can be. A settings file without the member loads as true.</summary>
+    public bool ProfitHq { get; set; } = true;
+
     public TravelScopeKind LastScope { get; set; } = TravelScopeKind.CrossWorld;
 
     /// <summary>Last chosen Artisan list id, or null if none.</summary>

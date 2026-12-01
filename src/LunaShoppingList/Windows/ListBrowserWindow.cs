@@ -644,7 +644,7 @@ public sealed class ListBrowserWindow : Window
                     : "There is nothing to shop for in that list.";
                 return;
             }
-            manager.OpenFromCraftList(info.Name, effective.Requirements);
+            manager.OpenFromCraftList(info.Name, effective.Requirements, list.Goals.Select(g => new Requirement(g.ItemId, g.Quantity)).ToList());
             if (effective.Problems.Count > 0)
             {
                 var left = string.Join(", ", effective.Problems.Take(MaxSkippedNames).Select(p => $"{ItemName(p.ItemId)} ({p.Error})"));

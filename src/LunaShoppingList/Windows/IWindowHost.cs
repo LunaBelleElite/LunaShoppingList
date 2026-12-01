@@ -4,10 +4,13 @@ namespace LunaShoppingList.Windows;
 
 /// <summary>
 /// What a build knew beyond the offer book, for the results window: how many units of each item were already held and
-/// subtracted (never the house), the items whose whole need was held, and the listing age limit in hours (0 = none).
+/// subtracted (never the house), the items whose whole need was held, the listing age limit in hours (0 = none), and the list's finished items.
 /// </summary>
 internal sealed record BuildContext(IReadOnlyDictionary<uint, int> Held, IReadOnlyList<Requirement> FullyCovered, int MaxAgeHours)
 {
+    /// <summary>The finished items the list crafts, for the profit line; empty when the list has none (pasted lists), which hides the line.</summary>
+    public IReadOnlyList<Requirement> Finals { get; init; } = [];
+
     /// <summary>Nothing subtracted and no age limit.</summary>
     public static readonly BuildContext None = new(new Dictionary<uint, int>(), [], 0);
 }

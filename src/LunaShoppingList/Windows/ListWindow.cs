@@ -36,6 +36,10 @@ public sealed class ListWindow : Window, IDisposable
     private string title;
     private readonly int? artisanListId;
     private readonly IReadOnlyList<Requirement>? pastedRequirements;
+    private readonly IReadOnlyList<Requirement> pastedFinals;
+    private readonly IRecipeData recipeData;
+    // The finished items the list crafts, for the profit line; empty for pasted lists. Set by LoadList.
+    private IReadOnlyList<Requirement> finals = [];
     private readonly string? customListId;
     private readonly Configuration config;
     private readonly ShoppingSession session;
@@ -124,11 +128,13 @@ public sealed class ListWindow : Window, IDisposable
         int? artisanListId,
         IReadOnlyList<Requirement>? pastedRequirements,
         string? customListId,
+        IReadOnlyList<Requirement>? pastedFinals,
         Configuration config,
         ShoppingSession session,
         IArtisanListSource artisan,
         IItemInfo items,
         IRecipeLookup recipes,
+        IRecipeData recipeData,
         IWorldData worlds,
         ShoppingListService service,
         OwnedItemsService owned,
@@ -145,6 +151,8 @@ public sealed class ListWindow : Window, IDisposable
         this.title = title;
         this.artisanListId = artisanListId;
         this.pastedRequirements = pastedRequirements;
+        this.pastedFinals = pastedFinals ?? [];
+        this.recipeData = recipeData;
         this.customListId = customListId;
         this.config = config;
         this.session = session;
@@ -264,6 +272,7 @@ public sealed class ListWindow : Window, IDisposable
         craftedPending = false;
         goalsPending = false;
         goalProblems = [];
+        finals = [];
         try
         {
             if (artisanListId is int id)
@@ -275,6 +284,7 @@ public sealed class ListWindow : Window, IDisposable
                 }
                 else
                 {
+                    finals = ArtisanListItems.CraftedItems(list, recipeData);
                     session.LoadFromList(list, config.ExcludedItemsByList.TryGetValue(id, out var saved) ? saved : []);
                     // Order matters: the ticks the player set by hand are known before Untick crafted items runs.
                     session.ImportIncludes(config.IncludedItemsByList.TryGetValue(id, out var included) ? included : []);
@@ -297,12 +307,14 @@ public sealed class ListWindow : Window, IDisposable
                         title = saved.Name;
                         WindowName = title + "###lsl-list-" + key;
                     }
+                    finals = saved.Goals.Select(g => new Requirement(g.ItemId, g.Quantity)).ToList();
                     session.LoadFromPaste(new PasteResult(LoadCustomRequirements(saved), []));
                     session.ImportExclusions(saved.ExcludedItemIds);
                 }
             }
             else
             {
+                finals = pastedFinals;
                 session.LoadFromPaste(new PasteResult(pastedRequirements!, []));
             }
         }
@@ -1168,7 +1180,7 @@ public sealed class ListWindow : Window, IDisposable
         // Listings older than the chosen number of hours are ignored (0 = keep every listing).
         var maxAgeHours = Math.Clamp(config.MaxListingAgeHours, 0, Configuration.MaxListingAgeHoursLimit);
         var listingFilter = new ListingFilter(maxAgeHours > 0 ? TimeSpan.FromHours(maxAgeHours) : null, DateTimeOffset.UtcNow);
-        var buildContext = new BuildContext(BuildContext.None.Held, BuildContext.None.FullyCovered, maxAgeHours);
+        var buildContext = new BuildContext(BuildContext.None.Held, BuildContext.None.FullyCovered, maxAgeHours) { Finals = finals };
 
         // Buy only what I lack: the ticked items are reduced by what is held (bags, saddlebag, retainers, never the house) here on the
         // UI thread, where the owned snapshot is read. Unticked items are passed on unchanged so they are still listed as skipped.
@@ -1195,7 +1207,7 @@ public sealed class ListWindow : Window, IDisposable
                 return;
             }
             requirements = subtraction.Remaining.Concat(requirements.Where(r => excludedIds.Contains(r.ItemId))).ToList();
-            buildContext = new BuildContext(subtraction.Held, subtraction.FullyCovered, maxAgeHours);
+            buildContext = new BuildContext(subtraction.Held, subtraction.FullyCovered, maxAgeHours) { Finals = finals };
         }
 
         int gen;

@@ -10,6 +10,7 @@ public class PasteParserTests
         };
         public string GetName(uint itemId) => "Item #" + itemId;
         public bool IsCrystalLike(uint itemId) => itemId == 2;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) => _byName.TryGetValue(name, out var id) ? id : null;
     }
 
@@ -194,6 +195,7 @@ public class PasteParserTests
         public readonly List<string> Names = new();
         public string GetName(uint itemId) => "Item #" + itemId;
         public bool IsCrystalLike(uint itemId) => false;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name)
         {
             Names.Add(name);

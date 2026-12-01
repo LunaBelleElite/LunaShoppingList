@@ -18,16 +18,11 @@ public sealed class DalamudWorldData : IWorldData
         sheet = data.GetExcelSheet<World>();
     }
 
-    public WorldInfo? CurrentWorld
-    {
-        get
-        {
-            if (!player.IsLoaded)
-                return null;
-            var id = player.CurrentWorld.RowId;
-            return id == 0 || !sheet.TryGetRow(id, out var row) ? null : ToInfo(row);
-        }
-    }
+    public WorldInfo? CurrentWorld => player.IsLoaded ? Lookup(player.CurrentWorld.RowId) : null;
+
+    public WorldInfo? HomeWorld => player.IsLoaded ? Lookup(player.HomeWorld.RowId) : null;
+
+    private WorldInfo? Lookup(uint id) => id == 0 || !sheet.TryGetRow(id, out var row) ? null : ToInfo(row);
 
     public IReadOnlyList<WorldInfo> AllWorlds
         => all ??= sheet.Where(w => w.RowId != 0 && !string.IsNullOrEmpty(w.Name.ToString())).Select(ToInfo).ToList();

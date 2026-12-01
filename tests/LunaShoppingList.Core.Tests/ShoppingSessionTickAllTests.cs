@@ -8,6 +8,7 @@ public class ShoppingSessionTickAllTests
     {
         public string GetName(uint itemId) => "Item " + itemId;
         public bool IsCrystalLike(uint itemId) => itemId == Crystal1 || itemId == Crystal2;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) => null;
     }
 

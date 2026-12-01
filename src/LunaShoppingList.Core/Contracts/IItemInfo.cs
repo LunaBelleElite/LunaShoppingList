@@ -11,6 +11,10 @@ public interface IItemInfo
     /// <param name="itemId">Item row id.</param>
     bool IsCrystalLike(uint itemId);
 
+    /// <summary>True if the item can be made high quality (Item sheet CanBeHq).</summary>
+    /// <param name="itemId">Item row id.</param>
+    bool CanBeHq(uint itemId);
+
     /// <summary>Item row id for an exact (case-insensitive) name, or null if none matches.</summary>
     /// <param name="name">Item name.</param>
     uint? FindByName(string name);

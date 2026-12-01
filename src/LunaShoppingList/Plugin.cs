@@ -58,6 +58,8 @@ public sealed class Plugin : IDalamudPlugin
         ArtisanLists = new ArtisanListSource(PluginInterface, Log);
         HttpGetter = new HttpClientGetter();
         var universalis = new UniversalisClient(HttpGetter, TimeSpan.FromMinutes(10), () => DateTimeOffset.UtcNow);
+        // The selling-world price lookup has its own client with no cache, so choosing a world again is never answered from the 10-minute cache.
+        var sellingPrices = new UniversalisClient(HttpGetter, TimeSpan.Zero, () => DateTimeOffset.UtcNow);
         // Items not sold on the market board are never sent to Universalis; until the item index is built every item counts as marketable.
         ShoppingService = new ShoppingListService(WorldData, universalis, ItemInfo.IsMarketable);
         OwnedItems = new OwnedItemsService(PluginInterface, Framework, GameInventory, GameGui, PlayerState, Condition, Log);
@@ -65,7 +67,7 @@ public sealed class Plugin : IDalamudPlugin
         CraftLists = new AllaganCraftListAdapter(PluginInterface, Log);
         diagnosticDump = new DiagnosticDump(DataManager, PlayerState, Log, ChatGui, ArtisanLists, ItemInfo);
 
-        Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, WorldData, ShoppingService,
+        Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, RecipeData, WorldData, ShoppingService, sellingPrices,
             new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, Log);
         Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, Log);
         WindowSystem.AddWindow(Browser);

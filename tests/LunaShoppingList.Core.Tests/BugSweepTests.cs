@@ -235,6 +235,7 @@ public class BugSweepTests
     {
         public string GetName(uint itemId) => "Item #" + itemId;
         public bool IsCrystalLike(uint itemId) => false;
+        public bool CanBeHq(uint itemId) => false;
         public uint? FindByName(string name) => null;
     }
 
