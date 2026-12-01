@@ -1,9 +1,15 @@
 # Changelog
 
+## 1.1.0.2 - 2026-11-30
+
+- Nothing changed in how the plugin works.
+- This release only corrects the notes for 1.1.0.1 so they list everything that changed.
+
 ## 1.1.0.1 - 2026-11-30
 
 - The "Selling on" list now shows every world the market board can price, across all regions, in one A to Z list.
 - It no longer shows the game's test worlds, which the market board has no prices for.
+- If the market board can't be reached, the list shows every public world until it can.
 
 ## 1.1.0.0 - 2026-11-30
 
