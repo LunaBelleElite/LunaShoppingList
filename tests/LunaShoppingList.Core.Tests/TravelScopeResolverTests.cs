@@ -18,7 +18,12 @@ public class TravelScopeResolverTests
         W(8, "Behemoth", "Primal", "North America"),
         W(9, "Halicarnassus", "Crystal", "North America"),
         W(10, "Cuchulainn", "Dynamis", "North America"),
+        W(11, "Aegis", "Elemental", "Japan"),
+        W(12, "Gungnir", "Elemental", "Japan"),
         W(99, "TestWorld", "Aether", "North America", isPublic: false),
+        W(98, "TestChaos", "Chaos", "Europe", isPublic: false),
+        W(97, "TestMateria", "Materia", "Oceania", isPublic: false),
+        W(96, "TestElemental", "Elemental", "Japan", isPublic: false),
     ];
 
     private static WorldInfo W(uint id, string name, string dc, string region, bool isPublic = true) =>
@@ -56,23 +61,103 @@ public class TravelScopeResolverTests
     }
 
     [Fact]
-    public void CrossDataCenter_ReturnsOwnRegionPlusMateria_PublicWorldsOnly()
+    public void CrossDataCenter_FromNorthAmerica_ReturnsOwnRegionPlusChaosAndMateria_PublicWorldsOnly()
     {
+        // Superseded 2026-12-01: before Data Center Travel covered NA and Europe this was own region plus
+        // Materia (7 worlds, scopes Aether/Crystal/Dynamis/Materia/Primal, nothing from Chaos).
         var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, ById(1), Worlds);
-        Assert.Equal(7, r.Worlds.Count);
-        Assert.DoesNotContain(r.Worlds, w => w.Id == 99);
-        Assert.DoesNotContain(r.Worlds, w => w.Region == "Europe");
         Assert.Equal(
-            ["Aether", "Crystal", "Dynamis", "Materia", "Primal"],
+            ["Adamantoise", "Cactuar", "Cerberus", "Ragnarok", "Halicarnassus", "Cuchulainn", "Bismarck", "Ravana", "Behemoth"],
+            Names(r));
+        Assert.DoesNotContain(r.Worlds, w => w.Id is 99 or 98 or 97 or 96);
+        Assert.DoesNotContain(r.Worlds, w => w.PhysicalDataCenter == "Elemental");
+        Assert.DoesNotContain(r.Worlds, w => w.PhysicalDataCenter == "Light");
+        Assert.Equal(
+            ["Aether", "Chaos", "Crystal", "Dynamis", "Materia", "Primal"],
             r.UniversalisScopes);
     }
 
     [Fact]
-    public void CrossDataCenter_FromEurope_ReturnsEuropePlusMateriaNotNorthAmerica()
+    public void CrossDataCenter_FromEurope_ReturnsEuropePlusAetherAndMateria()
     {
+        // Superseded 2026-12-01: before, Europe got Europe plus Materia and no North America worlds.
         var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, ById(3), Worlds);
-        Assert.Equal(["Cerberus", "Ragnarok", "Alpha", "Bismarck", "Ravana"], Names(r));
-        Assert.DoesNotContain(r.Worlds, w => w.Region == "North America");
+        Assert.Equal(["Adamantoise", "Cactuar", "Cerberus", "Ragnarok", "Alpha", "Bismarck", "Ravana"], Names(r));
+        Assert.DoesNotContain(r.Worlds, w => w.PhysicalDataCenter is "Elemental" or "Primal" or "Crystal" or "Dynamis");
+        Assert.DoesNotContain(r.Worlds, w => !w.IsPublic);
+    }
+
+    [Fact]
+    public void CrossDataCenter_FromJapan_ReturnsOwnRegionPlusMateriaOnly()
+    {
+        var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, ById(11), Worlds);
+        Assert.Equal(["Aegis", "Gungnir", "Bismarck", "Ravana"], Names(r));
+        Assert.DoesNotContain(r.Worlds, w => w.PhysicalDataCenter is "Aether" or "Chaos");
+        Assert.DoesNotContain(r.Worlds, w => !w.IsPublic);
+    }
+
+    [Fact]
+    public void CrossDataCenter_FromUnknownGroup_ReturnsOwnRegionPlusMateriaOnly()
+    {
+        var current = W(500, "Elsewhere", "Primal", "North America");
+        var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, current, Worlds);
+        Assert.Equal(["Adamantoise", "Cactuar", "Halicarnassus", "Cuchulainn", "Bismarck", "Ravana", "Behemoth", "Elsewhere"], Names(r));
+        Assert.DoesNotContain(r.Worlds, w => w.PhysicalDataCenter is "Chaos" or "Elemental");
+    }
+
+    [Fact]
+    public void CrossDataCenter_FromBlankPhysicalGroup_ReturnsOwnRegionPlusMateriaOnly()
+    {
+        var current = new WorldInfo(500, "Elsewhere", "Primal", "North America", "", true);
+        var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, current, Worlds);
+        Assert.Equal(["Adamantoise", "Cactuar", "Halicarnassus", "Cuchulainn", "Bismarck", "Ravana", "Behemoth", "Elsewhere"], Names(r));
+    }
+
+    [Theory]
+    [InlineData("aether")]
+    [InlineData("AETHER")]
+    public void CrossDataCenter_OriginGroupMatchIgnoresCase(string physical)
+    {
+        var current = new WorldInfo(500, "Elsewhere", "Aether", "North America", physical, true);
+        var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, current, Worlds);
+        Assert.Contains(r.Worlds, w => w.Name == "Cerberus");
+        Assert.Contains(r.Worlds, w => w.Name == "Bismarck");
+    }
+
+    [Theory]
+    [InlineData(TravelScopeKind.CrossDataCenter, 1u)]
+    [InlineData(TravelScopeKind.CrossDataCenter, 3u)]
+    [InlineData(TravelScopeKind.CrossDataCenter, 6u)]
+    [InlineData(TravelScopeKind.CrossDataCenter, 11u)]
+    [InlineData(TravelScopeKind.CrossWorld, 1u)]
+    [InlineData(TravelScopeKind.CrossWorld, 3u)]
+    [InlineData(TravelScopeKind.CrossWorld, 6u)]
+    [InlineData(TravelScopeKind.CrossWorld, 11u)]
+    public void CurrentWorldIsAlwaysIncluded(TravelScopeKind kind, uint id)
+    {
+        var r = TravelScopeResolver.Resolve(kind, ById(id), Worlds);
+        Assert.Contains(r.Worlds, w => w.Id == id);
+    }
+
+    [Theory]
+    [InlineData(1u, new[] { "Adamantoise", "Cactuar", "Halicarnassus", "Cuchulainn", "Behemoth" })]
+    [InlineData(3u, new[] { "Cerberus", "Ragnarok", "Alpha" })]
+    [InlineData(6u, new[] { "Bismarck", "Ravana" })]
+    [InlineData(11u, new[] { "Aegis", "Gungnir" })]
+    public void CrossWorld_UnchangedFromEachOrigin(uint id, string[] expected)
+    {
+        var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossWorld, ById(id), Worlds);
+        Assert.Equal(expected, Names(r));
+    }
+
+    [Fact]
+    public void CrossDataCenter_NonPublicWorldsInDestinationGroupsAreExcluded()
+    {
+        foreach (var origin in new uint[] { 1, 3, 6, 11 })
+        {
+            var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, ById(origin), Worlds);
+            Assert.DoesNotContain(r.Worlds, w => w.Id is 96 or 97 or 98 or 99);
+        }
     }
 
     [Fact]
@@ -139,7 +224,8 @@ public class TravelScopeResolverTests
     {
         var dup = Worlds.Concat(Worlds).ToArray();
         var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, ById(1), dup);
-        Assert.Equal(7, r.Worlds.Count);
+        // Superseded 2026-12-01: was 7 before Chaos joined the Aether route.
+        Assert.Equal(9, r.Worlds.Count);
         Assert.Equal(r.Worlds.Count, r.Worlds.Select(w => w.Id).Distinct().Count());
     }
 
@@ -189,7 +275,8 @@ public class TravelScopeResolverTests
     {
         string[] expected =
         [
-            "Adamantoise", "Cactuar", "Halicarnassus", "Cuchulainn",
+            // Superseded 2026-12-01: Cerberus and Ragnarok (Chaos) added to the Aether route.
+            "Adamantoise", "Cactuar", "Cerberus", "Ragnarok", "Halicarnassus", "Cuchulainn",
             "Bismarck", "Ravana", "Behemoth",
         ];
         var rng = new Random(12345);
@@ -260,12 +347,14 @@ public class TravelScopeResolverTests
     }
 
     [Fact]
-    public void CrossDataCenter_EmptyRegion_FailsSafeToOwnDataCenterPlusMateria()
+    public void CrossDataCenter_EmptyRegion_FailsSafeToOwnDataCenterPlusRouteGroups()
     {
+        // Superseded 2026-12-01: the route follows the physical group (Aether), so Chaos joins; before it was
+        // own data center plus Materia only (Aether, Materia).
         var current = W(1, "Adamantoise", "Aether", "");
         var r = TravelScopeResolver.Resolve(TravelScopeKind.CrossDataCenter, current, Worlds);
-        Assert.Equal(["Adamantoise", "Cactuar", "Bismarck", "Ravana"], Names(r));
-        Assert.Equal(["Aether", "Materia"], r.UniversalisScopes);
+        Assert.Equal(["Adamantoise", "Cactuar", "Cerberus", "Ragnarok", "Bismarck", "Ravana"], Names(r));
+        Assert.Equal(["Aether", "Chaos", "Materia"], r.UniversalisScopes);
     }
 
     [Fact]

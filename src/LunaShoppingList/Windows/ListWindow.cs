@@ -487,7 +487,7 @@ public sealed class ListWindow : Window, IDisposable
         if (ImGui.RadioButton("All data centers", scope == TravelScopeKind.CrossDataCenter))
             SetScope(TravelScopeKind.CrossDataCenter);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Your region plus Materia (Oceania), which needs Data Center Travel.");
+            ImGui.SetTooltip("Your region, the other of North America or Europe, and Materia (Oceania). Needs Data Center Travel.");
     }
 
     private void SetScope(TravelScopeKind scope)

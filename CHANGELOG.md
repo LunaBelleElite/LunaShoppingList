@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1.0 - 2026-12-01
+
+- **All data centers** now follows the new Data Center Travel routes. From North America it lists your own region, Europe and Materia (Oceania). From Europe it lists your own region, North America and Materia.
+- From Japan it lists your own region and Materia. From Materia it lists Materia only.
+- The North America and Europe route is temporary, and Square Enix hasn't said when it ends. The list will change if the routes do.
+- **My region (cross-world)** is unchanged.
+- On a big list in All data centers, a few more items may be marked "(estimate)", because more worlds are searched.
+
 ## 1.1.0.2 - 2026-11-30
 
 - Nothing changed in how the plugin works.
