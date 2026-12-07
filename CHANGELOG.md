@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0.1 - 2026-12-07
+
+- The install steps now use one repository for all of my plugins.
+
 ## 1.2.0.0 - 2026-12-07
 
 - Other plugins can now add items to My shopping lists.

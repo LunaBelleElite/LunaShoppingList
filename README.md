@@ -18,16 +18,14 @@ an issue here and say what you did.
 
 ## Add the repository in the game
 
-The plugin has its own Dalamud repository, so you add that once.
+One Dalamud repository carries all of LunaBelleElite's plugins, so you only add it
+once.
 
 1. Type `/xlsettings` and open the **Experimental** tab.
 2. Under **Custom Plugin Repositories**, paste this address:
-   `https://raw.githubusercontent.com/LunaBelleElite/LunaShoppingList/main/repo.json`
+   `https://raw.githubusercontent.com/LunaBelleElite/LunaPlugins/main/repo.json`
 3. Click the plus button, then **Save and Close**.
 4. Open `/xlplugins`, search for **Luna Shopping List** and install it.
-
-Dalamud warns you when you add a third-party repository. Anyone can publish a
-plugin this way, so only add repositories from people you trust.
 
 ## Pick a list
 
