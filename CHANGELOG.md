@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0.0 - 2026-12-07
+
+- Other plugins can now add items to My shopping lists.
+
+## 1.1.2.0 - 2026-12-06
+
+- The profit lines now count the 5% tax you pay when buying, so profit is a little lower than before.
+
 ## 1.1.1.1 - 2026-12-01
 
 - Nothing changed in how the plugin works.

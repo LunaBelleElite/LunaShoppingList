@@ -41,6 +41,7 @@ public sealed class Plugin : IDalamudPlugin
     internal LifestreamService Lifestream { get; }
     internal AllaganCraftListAdapter CraftLists { get; }
     private readonly DiagnosticDump diagnosticDump;
+    private readonly LunaShoppingListIpc? ipc;
 
     public Plugin()
     {
@@ -72,6 +73,20 @@ public sealed class Plugin : IDalamudPlugin
         Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, Log);
         WindowSystem.AddWindow(Browser);
 
+        // Other plugins can add an item to My shopping lists as a goal. A failure to register only loses the IPC, never the plugin.
+        try
+        {
+            ipc = new LunaShoppingListIpc(PluginInterface, Configuration, RecipeData, list =>
+            {
+                Configuration.Save();
+                Windows.RefreshCustomList(list.Id);
+            }, Log);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Registering the Luna Shopping List IPC failed");
+        }
+
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
             HelpMessage = "Opens Luna Shopping List. '/lsl dump' prints a diagnostic to chat and /xllog."
@@ -91,6 +106,8 @@ public sealed class Plugin : IDalamudPlugin
             PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
             PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
         });
+        // Before any service or window is disposed, so no other plugin can change a list while the rest is torn down.
+        Step("unregister IPC", () => ipc?.Dispose());
         // Stops a vendor index build still running and silences its log.
         Step("dispose item sources", ItemSources.Dispose);
         // Stops a monster-drop download still running and silences its log.

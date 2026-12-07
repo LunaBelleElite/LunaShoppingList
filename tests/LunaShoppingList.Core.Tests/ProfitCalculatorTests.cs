@@ -25,8 +25,9 @@ public class ProfitCalculatorTests
         Assert.Equal(1000, r.Rows[1].Revenue);
         Assert.Equal(4000, r.Revenue);
         Assert.Equal(3800, r.RevenueAfterTax);
-        Assert.Equal(3000, r.ProfitBeforeTax);
-        Assert.Equal(2800, r.ProfitAfterTax);
+        // Superseded 2026-12-06 (buyer's 5% purchase tax on the plan cost: 1000 -> 50): was 3000 / 2800.
+        Assert.Equal(2950, r.ProfitBeforeTax);
+        Assert.Equal(2750, r.ProfitAfterTax);
     }
 
     [Fact]
@@ -155,20 +156,63 @@ public class ProfitCalculatorTests
     public void NegativeProfit_IsReported()
     {
         var r = Run([F(1, 1)], [Item(1, L(1, 101))], cost: 5000);
-        Assert.Equal(-4900, r.ProfitBeforeTax);
-        Assert.Equal(-4905, r.ProfitAfterTax);
+        // Superseded 2026-12-06 (buyer's 5% purchase tax on the plan cost: 5000 -> 250): was -4900 / -4905.
+        Assert.Equal(-5150, r.ProfitBeforeTax);
+        Assert.Equal(-5155, r.ProfitAfterTax);
     }
 
     [Fact]
-    public void EmptyFinals_AvailableWithZeroRevenueAndProfitIsMinusCost()
+    public void EmptyFinals_AvailableWithZeroRevenueAndProfitIsMinusCostPlusPurchaseTax()
     {
         var r = Run([], [], cost: 300);
         Assert.True(r.TotalsAvailable);
         Assert.Empty(r.Rows);
         Assert.Empty(r.Unpriced);
         Assert.Equal(0, r.Revenue);
-        Assert.Equal(-300, r.ProfitBeforeTax);
-        Assert.Equal(-300, r.ProfitAfterTax);
+        // Superseded 2026-12-06 (buyer's 5% purchase tax on the plan cost: 300 -> 15): was -300 / -300.
+        Assert.Equal(-315, r.ProfitBeforeTax);
+        Assert.Equal(-315, r.ProfitAfterTax);
+    }
+
+    [Fact]
+    public void BothProfitFigures_SubtractPlanCostPlusBuyerTax()
+    {
+        // Revenue 1000 (1001 listing), tax 50, after-tax 950. Cost 2000 -> purchase tax 100.
+        var r = Run([F(1, 1)], [Item(1, L(1, 1001))], cost: 2000);
+        Assert.Equal(1000, r.Revenue);
+        Assert.Equal(950, r.RevenueAfterTax);
+        Assert.Equal(-1100, r.ProfitBeforeTax);
+        Assert.Equal(-1150, r.ProfitAfterTax);
+    }
+
+    [Theory]
+    [InlineData(101, 6)]
+    [InlineData(1, 1)]
+    [InlineData(20, 1)]
+    [InlineData(21, 2)]
+    [InlineData(1000, 50)]
+    public void PurchaseTax_IsFivePercentOfPlanCostRoundedUp(long cost, long expectedTax)
+    {
+        var r = Run([], [], cost: cost);
+        Assert.Equal(-(cost + expectedTax), r.ProfitBeforeTax);
+        Assert.Equal(-(cost + expectedTax), r.ProfitAfterTax);
+    }
+
+    [Fact]
+    public void ZeroPlanCost_HasNoPurchaseTax()
+    {
+        var r = Run([F(1, 1)], [Item(1, L(1, 1001))], cost: 0);
+        Assert.Equal(1000, r.ProfitBeforeTax);
+        Assert.Equal(950, r.ProfitAfterTax);
+    }
+
+    [Fact]
+    public void UnpricedItem_StillMakesProfitNullDespiteCost()
+    {
+        var r = Run([F(1, 1)], [], cost: 1000);
+        Assert.False(r.TotalsAvailable);
+        Assert.Null(r.ProfitBeforeTax);
+        Assert.Null(r.ProfitAfterTax);
     }
 
     [Fact]

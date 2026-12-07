@@ -705,8 +705,8 @@ public sealed class ResultsWindow : Window, IDisposable
             return;
         }
         ImGui.TextUnformatted($"Sells for {profit.Revenue:N0} gil.");
-        ProfitLine("Profit after market tax", profit.ProfitAfterTax!.Value);
-        ProfitLine("Profit before tax", profit.ProfitBeforeTax!.Value);
+        ProfitLine("Profit after taxes", profit.ProfitAfterTax!.Value);
+        ProfitLine("Profit before selling tax", profit.ProfitBeforeTax!.Value);
     }
 
     private static void ProfitLine(string label, long gil)

@@ -205,6 +205,9 @@ public sealed class ListBrowserWindow : Window
         this.recipes = recipes;
         this.recipeData = recipeData;
         this.manager = manager;
+        // A list changed elsewhere (an IPC add) must not leave the selected list's goal materials stale. Both objects live for
+        // the plugin's lifetime, so there is no unsubscribe; WindowManager.Dispose drops its subscribers.
+        manager.CustomListChanged += OnCustomListChanged;
         this.craftLists = craftLists;
         this.log = log;
         Size = new Vector2(380, 560);
@@ -1102,6 +1105,17 @@ public sealed class ListBrowserWindow : Window
             foreach (var r in result.Requirements)
                 ImGui.BulletText($"{ItemName(r.ItemId)} x{r.Quantity}");
         }
+    }
+
+    /// <summary>
+    /// A saved list changed. Only the selected list's materials are cached, so only that one is invalidated. Also runs when this
+    /// window's own <see cref="Commit"/> refreshes, where it repeats the invalidation Commit already did; notice, pick and
+    /// search are never touched here.
+    /// </summary>
+    private void OnCustomListChanged(string id)
+    {
+        if (id == selectedListId)
+            InvalidateMaterials();
     }
 
     /// <summary>The goals or the selection changed: the materials are worked out again the next time they are drawn.</summary>

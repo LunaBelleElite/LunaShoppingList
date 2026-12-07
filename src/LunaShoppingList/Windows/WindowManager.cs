@@ -96,11 +96,15 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         OnResultsClosed(key);
     }
 
-    /// <summary>Makes an open window for a custom list read the saved list again. Safe if the window is not open.</summary>
+    /// <summary>Raised by <see cref="RefreshCustomList"/> with the list id, so the list browser can drop what it worked out from the old list.</summary>
+    public event Action<string>? CustomListChanged;
+
+    /// <summary>Makes an open window for a custom list read the saved list again, and raises <see cref="CustomListChanged"/>. Safe if the window is not open.</summary>
     public void RefreshCustomList(string id)
     {
         if (listWindows.TryGetValue(CustomKey(id), out var window))
             window.ReloadCustomList();
+        CustomListChanged?.Invoke(id);
     }
 
     /// <summary>
@@ -234,6 +238,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         // The queue only holds window system changes, which RemoveAllWindows below supersedes;
         // closed list windows were already disposed by CloseList.
         pending.Clear();
+        CustomListChanged = null;
 
         var all = listWindows.Values.Concat(closingWindows).ToList();
         foreach (var w in all)

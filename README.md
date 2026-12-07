@@ -159,8 +159,8 @@ The columns:
   you there. If it can't go, Lifestream tells you in the game.
 - Under **Your choices**, a list you craft from shows what the finished items sell for
   and your profit. Pick the world you sell on, which starts as your home world,
-  and whether to price HQ or NQ. You get the profit after the 5% market tax and
-  before it, and it follows the plan as you change worlds. Each item is priced at
+  and whether to price HQ or NQ. You get the profit after taxes (the 5% you pay
+  buying and the 5% market tax) and before the market tax, and it follows the plan as you change worlds. Each item is priced at
   the lowest listing on that world minus 1 gil, and every one is assumed to sell.
   If an item has no listing of that quality there, it names the item and shows no
   profit. Pasted and Teamcraft lists don't show it.

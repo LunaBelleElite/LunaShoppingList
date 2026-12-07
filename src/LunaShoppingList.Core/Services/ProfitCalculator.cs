@@ -16,8 +16,8 @@ public record ProfitRow(uint ItemId, int Quantity, bool Hq, bool NoListings, lon
 /// <param name="Unpriced">Item ids with no listing of the needed quality, ascending.</param>
 /// <param name="Revenue">Sum of row revenue, or null when unavailable.</param>
 /// <param name="RevenueAfterTax">Sum of row after-tax revenue, or null when unavailable.</param>
-/// <param name="ProfitBeforeTax">Revenue minus plan cost, or null when unavailable. May be negative.</param>
-/// <param name="ProfitAfterTax">After-tax revenue minus plan cost, or null when unavailable. May be negative.</param>
+/// <param name="ProfitBeforeTax">Revenue minus the plan cost plus the buyer's 5% purchase tax, or null when unavailable. Before the seller's tax only. May be negative.</param>
+/// <param name="ProfitAfterTax">After-tax revenue minus the plan cost plus the buyer's 5% purchase tax, or null when unavailable. May be negative.</param>
 public record ProfitResult(IReadOnlyList<ProfitRow> Rows, IReadOnlyList<uint> Unpriced, long? Revenue, long? RevenueAfterTax, long? ProfitBeforeTax, long? ProfitAfterTax)
 {
     /// <summary>True when every finished item was priced.</summary>
@@ -35,7 +35,9 @@ public static class ProfitCalculator
     /// Tax rule: 5% market tax, tax = ceil(revenue * 5 / 100) in integer math, rounded up so profit is never overstated; after-tax
     /// revenue is revenue minus tax, per item row. Finals with the same item id are merged (quantities summed); quantities of 0 or
     /// less are ignored. If any item has no listing of the needed quality the totals are null (not partial) and
-    /// <see cref="ProfitResult.Unpriced"/> names those items. Profit is revenue minus <paramref name="planCost"/> and may be negative.
+    /// <see cref="ProfitResult.Unpriced"/> names those items. Both profit figures subtract <paramref name="planCost"/> plus the buyer's
+    /// 5% purchase tax on it, purchaseTax = (planCost * 5 + 99) / 100 in integer math, rounded up so profit is never overstated, and
+    /// may be negative. "Before tax" means before the seller's tax only.
     /// </summary>
     public static ProfitResult Compute(IReadOnlyList<Requirement> finals, IReadOnlyList<ItemListings> listings, bool hq, Func<uint, bool> canBeHq, long planCost)
     {
@@ -80,6 +82,8 @@ public static class ProfitCalculator
         }
 
         if (unpriced.Count > 0) return new ProfitResult(rows, unpriced, null, null, null, null);
-        return new ProfitResult(rows, unpriced, revenue, afterTax, revenue - planCost, afterTax - planCost);
+        long purchaseTax = (planCost * 5 + 99) / 100;
+        long totalCost = planCost + purchaseTax;
+        return new ProfitResult(rows, unpriced, revenue, afterTax, revenue - totalCost, afterTax - totalCost);
     }
 }
