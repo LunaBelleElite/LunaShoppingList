@@ -3,7 +3,7 @@
     "Author": "LunaBelleElite",
     "Name": "Luna Shopping List",
     "InternalName": "LunaShoppingList",
-    "AssemblyVersion": "1.1.1.1",
+    "AssemblyVersion": "1.2.0.0",
     "Description": "Open an Artisan or Allagan Tools crafting list, or one you made in the plugin, and it asks Universalis for current prices. It shows where to buy each item and suggests the plan with the fewest worlds for what you're willing to spend.",
     "Punchline": "Turns a crafting list into a shopping list that says which world to buy each thing on.",
     "Tags": [
@@ -21,10 +21,10 @@
     "IsHide": false,
     "IsTestingExclusive": false,
     "DownloadCount": 0,
-    "LastUpdate": 1796184783,
-    "Changelog": "- Nothing changed in how the plugin works.\n- This release only shortens the notes for 1.1.1.0.",
-    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.1.1.1/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.1.1.1/latest.zip",
-    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.1.1.1/latest.zip"
+    "LastUpdate": 1796658349,
+    "Changelog": "- Other plugins can now add items to My shopping lists.\n- The profit lines now count the 5% tax you pay when buying, so profit is a little lower than before.",
+    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.0.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.0.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.0.0/latest.zip"
   }
 ]
