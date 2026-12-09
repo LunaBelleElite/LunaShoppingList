@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1.0 - 2026-12-09
+
+- Retainer contents are now picked up faster, so quick withdrawals show up.
+
 ## 1.2.0.1 - 2026-12-07
 
 - The install steps now use one repository for all of my plugins.

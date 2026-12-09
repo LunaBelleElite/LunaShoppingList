@@ -102,13 +102,13 @@ public static class OwnedCounting
 public sealed class RetainerVisitGate
 {
     /// <summary>How long nothing is read after the open retainer changes.</summary>
-    public const long SettleMs = 2_000;
+    public const long SettleMs = 750;
 
     /// <summary>The gap between the two identical reads that confirm a visit.</summary>
-    public const long StableIntervalMs = 1_000;
+    public const long StableIntervalMs = 500;
 
     /// <summary>The gap between reads once a visit is confirmed.</summary>
-    public const long RecheckMs = 3_000;
+    public const long RecheckMs = 1_000;
 
     private IReadOnlyDictionary<RetainerPlace, IReadOnlyDictionary<uint, int>>? _lastPlaces;
     private long _nextReadMs;

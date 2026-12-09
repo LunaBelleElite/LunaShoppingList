@@ -182,14 +182,14 @@ public class OwnedCountingTests
         return g;
     }
 
-    /// <summary>A gate on retainer 1 that confirmed <see cref="A"/> at 3000 ms.</summary>
+    /// <summary>A gate on retainer 1 that confirmed <see cref="A"/> at 1250 ms (next read due at 2250 ms).</summary>
     private static RetainerVisitGate Confirmed()
     {
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.True(g.Offer(Pl(A, Empty), 3_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.True(g.Offer(Pl(A, Empty), 1_250));
         return g;
     }
 
@@ -204,24 +204,27 @@ public class OwnedCountingTests
     }
 
     [Fact]
-    public void Gate_WaitsTwoSecondsAfterARetainerOpens()
+    public void Gate_WaitsThreeQuartersOfASecondAfterARetainerOpens()
     {
+        // 2026-12-09: was 2 s (11_999 / 12_000); the owner chose a faster gate so a short Artisan visit is still captured.
         var g = Opened(10_000);
         Assert.Equal(1UL, g.RetainerId);
-        Assert.False(g.ShouldRead(1, true, 11_999));
-        Assert.True(g.ShouldRead(1, true, 12_000));
+        Assert.False(g.ShouldRead(1, true, 10_000));
+        Assert.False(g.ShouldRead(1, true, 10_749));
+        Assert.True(g.ShouldRead(1, true, 10_750));
     }
 
     [Fact]
-    public void Gate_FirstCaptureNeedsTwoIdenticalReadsASecondApart()
+    public void Gate_FirstCaptureNeedsTwoIdenticalReadsHalfASecondApart()
     {
+        // 2026-12-09: was 1 s apart.
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
         Assert.False(g.Confirmed);
-        Assert.False(g.ShouldRead(1, true, 2_999));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.True(g.Offer(Pl(A, Empty), 3_000));
+        Assert.False(g.ShouldRead(1, true, 1_249));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.True(g.Offer(Pl(A, Empty), 1_250));
         Assert.True(g.Confirmed);
     }
 
@@ -229,22 +232,23 @@ public class OwnedCountingTests
     public void Gate_ChangingContentsRestartTheStabilityCheck()
     {
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.False(g.Offer(Pl(B, Empty), 3_000));
-        Assert.True(g.ShouldRead(1, true, 4_000));
-        Assert.True(g.Offer(Pl(B, Empty), 4_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.False(g.Offer(Pl(B, Empty), 1_250));
+        Assert.False(g.Confirmed);
+        Assert.True(g.ShouldRead(1, true, 1_750));
+        Assert.True(g.Offer(Pl(B, Empty), 1_750));
     }
 
     [Fact]
     public void Gate_MarketListingsArePartOfTheComparison()
     {
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.False(g.Offer(Pl(A, B), 3_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.False(g.Offer(Pl(A, B), 1_250));
     }
 
     [Fact]
@@ -253,13 +257,13 @@ public class OwnedCountingTests
         var g = Opened(0);
         var inBag1 = new Dictionary<RetainerPlace, IReadOnlyDictionary<uint, int>> { [RetainerPlace.Bag1] = A };
         var inBag2 = new Dictionary<RetainerPlace, IReadOnlyDictionary<uint, int>> { [RetainerPlace.Bag2] = A };
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(inBag1, 2_000));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.False(g.Offer(inBag2, 3_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(inBag1, 750));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.False(g.Offer(inBag2, 1_250));
         Assert.False(g.Confirmed);
-        Assert.True(g.ShouldRead(1, true, 4_000));
-        Assert.True(g.Offer(inBag2, 4_000));
+        Assert.True(g.ShouldRead(1, true, 1_750));
+        Assert.True(g.Offer(inBag2, 1_750));
     }
 
     [Fact]
@@ -268,35 +272,35 @@ public class OwnedCountingTests
         var g = Opened(0);
         var withEmpty = new Dictionary<RetainerPlace, IReadOnlyDictionary<uint, int>> { [RetainerPlace.Bag1] = A, [RetainerPlace.Bag2] = Empty };
         var without = new Dictionary<RetainerPlace, IReadOnlyDictionary<uint, int>> { [RetainerPlace.Bag1] = A };
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(withEmpty, 2_000));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.True(g.Offer(without, 3_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(withEmpty, 750));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.True(g.Offer(without, 1_250));
     }
 
     [Fact]
     public void Gate_NotReadyBreaksTheStabilityCheck()
     {
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
-        Assert.False(g.ShouldRead(1, false, 2_500));
-        Assert.True(g.ShouldRead(1, true, 3_000));
-        Assert.False(g.Offer(Pl(A, Empty), 3_000));
-        Assert.True(g.ShouldRead(1, true, 4_000));
-        Assert.True(g.Offer(Pl(A, Empty), 4_000));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.False(g.ShouldRead(1, false, 1_000));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.False(g.Offer(Pl(A, Empty), 1_250));
+        Assert.True(g.ShouldRead(1, true, 1_750));
+        Assert.True(g.Offer(Pl(A, Empty), 1_750));
     }
 
     [Fact]
     public void Gate_NotReadyAfterConfirmationNeedsTwoMatchingReadsAgain()
     {
         var g = Confirmed();
-        Assert.False(g.ShouldRead(1, false, 4_000));
+        Assert.False(g.ShouldRead(1, false, 2_000));
         Assert.False(g.Confirmed);
-        Assert.True(g.ShouldRead(1, true, 6_000));
-        Assert.False(g.Offer(Pl(A, Empty), 6_000));
-        Assert.True(g.ShouldRead(1, true, 7_000));
-        Assert.True(g.Offer(Pl(A, Empty), 7_000));
+        Assert.True(g.ShouldRead(1, true, 2_250));
+        Assert.False(g.Offer(Pl(A, Empty), 2_250));
+        Assert.True(g.ShouldRead(1, true, 2_750));
+        Assert.True(g.Offer(Pl(A, Empty), 2_750));
         Assert.True(g.Confirmed);
     }
 
@@ -304,20 +308,20 @@ public class OwnedCountingTests
     public void Gate_NotReadyAtTheEndOfTheSettleTimeDoesNotRead()
     {
         var g = Opened(0);
-        Assert.False(g.ShouldRead(1, false, 2_000));
-        Assert.True(g.ShouldRead(1, true, 2_001));
+        Assert.False(g.ShouldRead(1, false, 750));
+        Assert.True(g.ShouldRead(1, true, 751));
     }
 
     [Fact]
     public void Gate_SwitchingThroughNoRetainerRestartsTheSettleTime()
     {
         var g = Confirmed();
-        Assert.False(g.ShouldRead(0, true, 5_000));
+        Assert.False(g.ShouldRead(0, true, 2_000));
         Assert.False(g.Confirmed);
-        Assert.False(g.ShouldRead(2, true, 6_000));
+        Assert.False(g.ShouldRead(2, true, 3_000));
         Assert.Equal(2UL, g.RetainerId);
-        Assert.False(g.ShouldRead(2, true, 7_999));
-        Assert.True(g.ShouldRead(2, true, 8_000));
+        Assert.False(g.ShouldRead(2, true, 3_749));
+        Assert.True(g.ShouldRead(2, true, 3_750));
     }
 
     [Fact]
@@ -325,10 +329,27 @@ public class OwnedCountingTests
     {
         // Retainer 1 confirmed A; retainer 2 opens straight away and still shows A once: that single read must not confirm.
         var g = Confirmed();
-        Assert.False(g.ShouldRead(2, true, 4_000));
-        Assert.True(g.ShouldRead(2, true, 6_000));
-        Assert.False(g.Offer(Pl(A, Empty), 6_000));
+        Assert.False(g.ShouldRead(2, true, 2_000));
+        Assert.True(g.ShouldRead(2, true, 2_750));
+        Assert.False(g.Offer(Pl(A, Empty), 2_750));
         Assert.False(g.Confirmed);
+    }
+
+    [Fact]
+    public void Gate_TheStaleContentsOfThePreviousRetainerAreNotFiledUnderTheNewOne()
+    {
+        // Retainer 1 confirmed A. Retainer 2 opens; its containers show A (stale) at the first read, then its real contents B.
+        var g = Confirmed();
+        Assert.False(g.ShouldRead(2, true, 2_000));
+        Assert.Equal(2UL, g.RetainerId);
+        Assert.False(g.ShouldRead(2, true, 2_749));
+        Assert.True(g.ShouldRead(2, true, 2_750));
+        Assert.False(g.Offer(Pl(A, Empty), 2_750));
+        Assert.True(g.ShouldRead(2, true, 3_250));
+        Assert.False(g.Offer(Pl(B, Empty), 3_250));
+        Assert.False(g.Confirmed);
+        Assert.True(g.ShouldRead(2, true, 3_750));
+        Assert.True(g.Offer(Pl(B, Empty), 3_750));
     }
 
     [Fact]
@@ -336,11 +357,11 @@ public class OwnedCountingTests
     {
         // Retainer 1 was read once (A) and closed before confirming; retainer 2's first read of A must not pair with it.
         var g = Opened(0);
-        Assert.True(g.ShouldRead(1, true, 2_000));
-        Assert.False(g.Offer(Pl(A, Empty), 2_000));
-        Assert.False(g.ShouldRead(2, true, 2_500));
-        Assert.True(g.ShouldRead(2, true, 4_500));
-        Assert.False(g.Offer(Pl(A, Empty), 4_500));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.False(g.ShouldRead(2, true, 1_000));
+        Assert.True(g.ShouldRead(2, true, 1_750));
+        Assert.False(g.Offer(Pl(A, Empty), 1_750));
         Assert.False(g.Confirmed);
     }
 
@@ -348,21 +369,39 @@ public class OwnedCountingTests
     public void Gate_ReopeningTheSameRetainerAfterClosingStartsOver()
     {
         var g = Confirmed();
-        Assert.False(g.ShouldRead(0, true, 5_000));
-        Assert.False(g.ShouldRead(1, true, 6_000));
-        Assert.False(g.ShouldRead(1, true, 7_999));
-        Assert.True(g.ShouldRead(1, true, 8_000));
-        Assert.False(g.Offer(Pl(A, Empty), 8_000));
+        Assert.False(g.ShouldRead(0, true, 2_000));
+        Assert.False(g.ShouldRead(1, true, 3_000));
+        Assert.False(g.ShouldRead(1, true, 3_749));
+        Assert.True(g.ShouldRead(1, true, 3_750));
+        Assert.False(g.Offer(Pl(A, Empty), 3_750));
     }
 
     [Fact]
-    public void Gate_AfterConfirmationRechecksEveryThreeSecondsAndFilesEachRead()
+    public void Gate_AfterConfirmationRechecksEverySecondAndFilesEachRead()
     {
+        // 2026-12-09: was every 3 s (5_999 / 6_000, then 8_999 / 9_000).
         var g = Confirmed();
-        Assert.False(g.ShouldRead(1, true, 5_999));
-        Assert.True(g.ShouldRead(1, true, 6_000));
-        Assert.True(g.Offer(Pl(B, Empty), 6_000));
-        Assert.False(g.ShouldRead(1, true, 8_999));
-        Assert.True(g.ShouldRead(1, true, 9_000));
+        Assert.False(g.ShouldRead(1, true, 2_249));
+        Assert.True(g.ShouldRead(1, true, 2_250));
+        Assert.True(g.Offer(Pl(B, Empty), 2_250));
+        Assert.False(g.ShouldRead(1, true, 3_249));
+        Assert.True(g.ShouldRead(1, true, 3_250));
+    }
+
+    [Fact]
+    public void Gate_AShortArtisanVisitIsCapturedWithTheWithdrawal()
+    {
+        // The reported case: the retainer opens at t=0, Artisan withdraws about a second in and the window closes shortly after.
+        var g = Opened(0);
+        Assert.False(g.ShouldRead(1, true, 749));
+        Assert.True(g.ShouldRead(1, true, 750));
+        Assert.False(g.Offer(Pl(A, Empty), 750));
+        Assert.False(g.ShouldRead(1, true, 1_249));
+        Assert.True(g.ShouldRead(1, true, 1_250));
+        Assert.True(g.Offer(Pl(A, Empty), 1_250));
+        // Withdrawal: the item leaves the retainer.
+        Assert.False(g.ShouldRead(1, true, 2_249));
+        Assert.True(g.ShouldRead(1, true, 2_250));
+        Assert.True(g.Offer(Pl(Empty, Empty), 2_250));
     }
 }
