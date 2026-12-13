@@ -3,7 +3,7 @@
     "Author": "LunaBelleElite",
     "Name": "Luna Shopping List",
     "InternalName": "LunaShoppingList",
-    "AssemblyVersion": "1.2.1.0",
+    "AssemblyVersion": "1.3.0.0",
     "Description": "Open an Artisan or Allagan Tools crafting list, or one you made in the plugin, and it asks Universalis for current prices. It shows where to buy each item and suggests the plan with the fewest worlds for what you're willing to spend.",
     "Punchline": "Turns a crafting list into a shopping list that says which world to buy each thing on.",
     "Tags": [
@@ -21,10 +21,10 @@
     "IsHide": false,
     "IsTestingExclusive": false,
     "DownloadCount": 0,
-    "LastUpdate": 1796856708,
-    "Changelog": "- Retainer contents are now picked up faster, so quick withdrawals show up.",
-    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.1.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.1.0/latest.zip",
-    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.2.1.0/latest.zip"
+    "LastUpdate": 1797137017,
+    "Changelog": "- The results now count down as you buy, and finished items and worlds are marked done. The world name tooltip no longer says Lifestream is missing when you have it.\n- You can change the colours, starting from six themes.\n- A new **Settings** tab holds the colours and makes a support log you can send me when something goes wrong.",
+    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.3.0.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.3.0.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.3.0.0/latest.zip"
   }
 ]
