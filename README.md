@@ -167,6 +167,15 @@ The columns:
 - Press Find prices again to refresh. Quantities you typed are reset, and the
   budget stays.
 
+## Sold already? Get a new route for it
+
+Right-click the item's name in the route and pick **Not there**. If you were
+buying several stacks and only some had gone, mark just those. Then press **Find
+items marked as no longer existing** at the top. A second window opens with a new
+route for only what you're still short, without the listings you marked, and your
+first route stays where it is. You can mark things in the new window too. The
+marks aren't saved, and pressing Find prices again clears them.
+
 ## It counts down while you buy
 
 Leave the results window open as you go. An item you bought part of reads like

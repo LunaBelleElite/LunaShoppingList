@@ -16,6 +16,9 @@ public record RouteLine(uint ItemId, int Quantity, long Cost, int MinUnitPrice, 
     /// <summary>Quantity of each chosen stack, in ascending listing order (the order of the world's price steps); the sizes add up to <see cref="Quantity"/>.</summary>
     public IReadOnlyList<int> StackSizes { get; init; } = Array.Empty<int>();
 
+    /// <summary>The chosen price steps themselves, one per entry of <see cref="StackSizes"/> and in the same order.</summary>
+    public IReadOnlyList<PriceStep> Stacks { get; init; } = Array.Empty<PriceStep>();
+
     /// <summary>Number of stacks (listings) bought on this line.</summary>
     public int StackCount => StackSizes.Count;
 

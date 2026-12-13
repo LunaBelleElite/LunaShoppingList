@@ -37,7 +37,11 @@ public sealed class ResultsWindow : Window, IDisposable
     /// </summary>
     private sealed record SortedOrder(int Column, bool Ascending, RouteSummary? Summary, int[] Order);
 
+    // The window's own key (the list key, with "-missing" for the window of items not found) and the list's key.
     private readonly string key;
+    private readonly string listKey;
+    private readonly ShoppingListService service;
+    private readonly IWindowHost host;
     private readonly IItemInfo items;
     private readonly OwnedItemsService owned;
     private readonly LifestreamService lifestream;
@@ -141,8 +145,30 @@ public sealed class ResultsWindow : Window, IDisposable
     private const long ObserveEveryMs = 250;
     // Shared by every results window, so a failure that repeats on every observation writes one line a minute.
     private static readonly LogThrottle LiveFailures = new(60_000);
-    private LiveProgress progress = new(false, []);
-    private IReadOnlyList<uint> recorded = [];
+    // The item counts, shared between a list's results windows, and the tracker the route ticks come from. In a list's first
+    // window the route tracker is the shared one. The window for items not found has its own, so a world there ticks only for
+    // things bought on that world; routeRecorded is what it records (empty in the first window).
+    private SharedItemProgress shared = null!;
+    private LiveProgress routeProgress = null!;
+    private IReadOnlyList<uint> routeRecorded = [];
+    // Set in the window for items not found.
+    private MissingRound? round;
+
+    // The listings marked as not there on this window's route, and the search for what they leave short. The search runs on a
+    // background task that touches no window field: it hands its progress text and outcome over under searchGate, tagged with the
+    // generation it was started for, and Update() picks the outcome up on the UI thread only while that generation is current.
+    // A new set per route shown. A follow-up window's sets are also kept in shared.FollowUpMarks.
+    private MissingStacks marks = new();
+    private readonly object searchGate = new();
+    private int searchGeneration;
+    private CancellationTokenSource? searchCts;
+    private bool searching;
+    private string searchStatus = string.Empty;
+    private string searchError = string.Empty;
+    private string searchNote = string.Empty;
+    private (int Generation, MissingResult Result)? pendingSearch;
+    // UI thread only: search tasks that had not ended when last looked at.
+    private readonly List<Task> searchTasks = [];
     private readonly Dictionary<uint, ItemProgress> itemProgress = new();
     private readonly Dictionary<uint, bool> worldDone = new();
     private readonly Dictionary<(uint World, uint Item), LineProgress> lineProgress = new();
@@ -155,14 +181,17 @@ public sealed class ResultsWindow : Window, IDisposable
     private Vector4 DoneColour => LslStyle.ToVector(theme.Palette.Gain);
 
     /// <summary>
-    /// Creates the window. <paramref name="key"/> is the list's key (also used for the window id), <paramref name="onClosed"/> is called
-    /// with it when the user closes the window.
+    /// Creates the window. <paramref name="listKey"/> is the list's key (also used for the window id), <paramref name="onClosed"/> is
+    /// called with it when the user closes the window. <paramref name="round"/> is set for the window of items not found.
     /// </summary>
-    internal ResultsWindow(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, IUniversalisClient priceClient, Func<uint, bool> isMarketable, Action<string> onClosed, IPluginLog log)
-        : base(title + "###lsl-results-" + key)
+    internal ResultsWindow(string listKey, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, ShoppingListService service, IUniversalisClient priceClient, IWindowHost host, Action<string> onClosed, IPluginLog log)
+        : base(title + "###lsl-results-" + listKey + (round == null ? string.Empty : "-missing"))
     {
         this.log = log;
-        this.key = key;
+        this.listKey = listKey;
+        key = round == null ? listKey : listKey + "-missing";
+        this.service = service;
+        this.host = host;
         this.items = items;
         this.owned = owned;
         this.lifestream = lifestream;
@@ -171,13 +200,13 @@ public sealed class ResultsWindow : Window, IDisposable
         this.worlds = worlds;
         this.config = config;
         this.priceClient = priceClient;
-        this.isMarketable = isMarketable;
+        isMarketable = service.IsMarketable;
         this.book = book;
         Size = new Vector2(900, 640);
         SizeCondition = ImGuiCond.FirstUseEver;
         // Escape must not close the window while the user is typing in a quantity box.
         RespectCloseHotkey = false;
-        Commit(Compute(book, options, context));
+        Commit(Compute(book, options, context, round));
         StartFetch();
     }
 
@@ -185,10 +214,12 @@ public sealed class ResultsWindow : Window, IDisposable
     /// Replaces the offers shown (a new Build for the same list). The user's manual changes are reset and the plan within the
     /// remembered budget is applied again to the new options; a notice says so until they edit a quantity or use the trade-off control.
     /// </summary>
-    internal void Update(OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context)
+    internal void Update(OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round = null)
     {
         // Everything is computed first; if that throws, the previous book, rows and state stay as they were.
-        Commit(Compute(book, options, context));
+        Commit(Compute(book, options, context, round));
+        // A search still running was started from the route just replaced.
+        CancelSearch();
         refreshNotice = true;
         lifestreamNote = string.Empty;
         StartFetch();
@@ -204,15 +235,32 @@ public sealed class ResultsWindow : Window, IDisposable
         Dictionary<uint, bool> OpenItems,
         HashSet<uint> Present,
         BuildContext Context,
-        LiveProgress Progress,
-        IReadOnlyList<uint> Recorded);
+        SharedItemProgress Shared,
+        LiveProgress RouteProgress,
+        IReadOnlyList<uint> RouteRecorded,
+        MissingRound? Round);
 
-    private Computed Compute(OfferBook b, IReadOnlyList<PlanOption> options, BuildContext context)
+    private Computed Compute(OfferBook b, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round)
     {
-        // A new tracker per build: pressing Find prices again starts the count over. An item with no reading at build is not recorded.
-        var records = LiveProgressView.Records(b.Items.Select(i => (i.ItemId, i.Needed)), context.Held, context.AtBuild);
-        var live = new LiveProgress(context.OnlyWhatILack, records);
-        var recordedIds = records.Select(r => r.ItemId).ToList();
+        SharedItemProgress counts;
+        LiveProgress route;
+        IReadOnlyList<uint> routeIds = [];
+        var needs = b.Items.Select(i => (i.ItemId, i.Needed)).ToList();
+        if (round == null)
+        {
+            // A new tracker per build: pressing Find prices again starts the count over. An item with no reading at build is not recorded.
+            var records = LiveProgressView.Records(needs, context.Held, context.AtBuild);
+            route = new LiveProgress(context.OnlyWhatILack, records);
+            counts = new SharedItemProgress(route, records.Select(r => r.ItemId).ToList(), context.OnlyWhatILack, MissingSearchView.ListQuantities(needs, context.Held));
+        }
+        else
+        {
+            // Item counts stay those of the first build. Only the route ticks start over, from readings taken at this search.
+            counts = round.Shared;
+            var records = MissingSearchView.Records(needs.Select(n => n.ItemId), context.AtBuild);
+            route = new LiveProgress(false, records);
+            routeIds = records.Select(r => r.ItemId).ToList();
+        }
         var s = new AllocationState(b);
         PlanOption? pick = null;
         if (options.Count > 0)
@@ -225,7 +273,7 @@ public sealed class ResultsWindow : Window, IDisposable
             s.Apply(Suggester.Suggest(b, SuggestionMode.Cheapest));
         }
         var (map, open, present) = PrecomputeRows(b);
-        return new Computed(b, options, pick, s, map, open, present, context, live, recordedIds);
+        return new Computed(b, options, pick, s, map, open, present, context, counts, route, routeIds, round);
     }
 
     private void Commit(Computed c)
@@ -256,8 +304,13 @@ public sealed class ResultsWindow : Window, IDisposable
         pinnedRows.Clear();
         summary = null;
         dirty = true;
-        progress = c.Progress;
-        recorded = c.Recorded;
+        shared = c.Shared;
+        routeProgress = c.RouteProgress;
+        routeRecorded = c.RouteRecorded;
+        round = c.Round;
+        marks = new MissingStacks();
+        round?.Shared.FollowUpMarks.Add(marks);
+        searchNote = string.Empty;
         itemProgress.Clear();
         worldDone.Clear();
         lineProgress.Clear();
@@ -267,7 +320,7 @@ public sealed class ResultsWindow : Window, IDisposable
         loggedDoneItems.Clear();
         loggedDoneWorlds.Clear();
         log.Information("Results {Key}: live progress recorded for {Recorded} of {Items} items, buy only what I lack {OnlyWhatILack}",
-            key, recorded.Count, book.Items.Count, c.Context.OnlyWhatILack);
+            key, round == null ? shared.Recorded.Count : routeRecorded.Count, book.Items.Count, shared.OnlyWhatILack);
     }
 
     private (Dictionary<uint, Row[]> Rows, Dictionary<uint, bool> NewOpen, HashSet<uint> Present) PrecomputeRows(OfferBook b)
@@ -318,12 +371,13 @@ public sealed class ResultsWindow : Window, IDisposable
         if (closedReported)
             return;
         closedReported = true;
-        onClosed(key);
+        onClosed(listKey);
     }
 
-    /// <summary>Cancels a running price lookup and makes any late outcome stale. Safe to call twice.</summary>
+    /// <summary>Cancels a running price lookup or search and makes any late outcome stale. Safe to call twice.</summary>
     public void Dispose()
     {
+        CancelSearch();
         lock (profitGate)
         {
             fetchGeneration++;
@@ -623,6 +677,7 @@ public sealed class ResultsWindow : Window, IDisposable
     {
         // Runs every frame the window is open, collapsed or not, and with the item list hidden. A count only settles when it is
         // seen again after LiveProgress.SettleTime, so every recorded item is observed on this timer, never from Draw.
+        TakePendingSearch();
         var now = Environment.TickCount64;
         if (lastObserveMs is long last && now - last < ObserveEveryMs)
             return;
@@ -645,11 +700,13 @@ public sealed class ResultsWindow : Window, IDisposable
                 log.Warning(ex, "Results {Key}: reading the current world for live progress failed", key);
         }
         var at = DateTimeOffset.UtcNow;
-        foreach (var id in recorded)
+        // Every item of the first build, whether or not this window lists it, so the shared counts stay right once the first window
+        // has closed.
+        foreach (var id in shared.Recorded)
         {
             try
             {
-                var seen = progress.Observe(id, owned.Reading(id), world, at);
+                var seen = shared.Tracker.Observe(id, owned.Reading(id), world, at);
                 if (seen is null)
                 {
                     itemProgress.Remove(id);
@@ -658,6 +715,18 @@ public sealed class ResultsWindow : Window, IDisposable
                 itemProgress[id] = seen;
                 if (seen.Done && loggedDoneItems.Add(id))
                     log.Information("Results {Key}: item {ItemId} is done, {Have} of {Total}", key, id, seen.Have, seen.Total);
+            }
+            catch (Exception ex)
+            {
+                if (LiveFailures.Allow("observe", Environment.TickCount64))
+                    log.Error(ex, "Results {Key}: live progress for item {ItemId} failed", key, id);
+            }
+        }
+        foreach (var id in routeRecorded)
+        {
+            try
+            {
+                routeProgress.Observe(id, owned.Reading(id), world, at);
             }
             catch (Exception ex)
             {
@@ -683,7 +752,9 @@ public sealed class ResultsWindow : Window, IDisposable
             progressSummary = s;
             worldDone.Clear();
             lineProgress.Clear();
-            var route = progress.Route(s);
+            var route = routeProgress.Route(s, creditedWorldsOnly: round != null);
+            if (round != null)
+                route = MissingSearchView.WithDoneItems(route, id => itemProgress.GetValueOrDefault(id) is { Done: true });
             foreach (var w in s.Worlds)
             {
                 if (!route.TryGetValue(w.WorldId, out var wp))
@@ -752,6 +823,8 @@ public sealed class ResultsWindow : Window, IDisposable
 
     private void DrawHeader()
     {
+        DrawSearchRow();
+
         if (refreshNotice)
             ImGui.TextDisabled($"Prices were refreshed and the plan within +{budget:N0} gil was re-applied. Manual changes were reset.");
 
@@ -1174,9 +1247,9 @@ public sealed class ResultsWindow : Window, IDisposable
         var unmet = state.Unmet(item.ItemId);
         // The live count comes from the last observation (Update, every 250 ms), never from a read here. "plan buys" is what
         // the current plan would purchase; it is not reduced as things are bought.
-        var listQuantity = (int)Math.Min((long)item.Needed + context.Held.GetValueOrDefault(item.ItemId), int.MaxValue);
+        var listQuantity = shared.ListQuantities.GetValueOrDefault(item.ItemId, item.Needed);
         var live = itemProgress.GetValueOrDefault(item.ItemId);
-        var title = LiveProgressView.ItemTitle(Name(item.ItemId), context.OnlyWhatILack, live, listQuantity, allocated, unmet, state.Surplus(item.ItemId));
+        var title = LiveProgressView.ItemTitle(Name(item.ItemId), shared.OnlyWhatILack, live, listQuantity, allocated, unmet, state.Surplus(item.ItemId));
 
         // A done item is drawn dimmed and stays where it is. The ### id keeps the open state while the text changes.
         var done = live is { Done: true };
@@ -1572,6 +1645,7 @@ public sealed class ResultsWindow : Window, IDisposable
                         ImGui.SetClipboardText(itemName);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip("Click to copy the item name");
+                    DrawNotThereMenu(w.WorldId, l);
                     DrawStackText(l.StackSizes, l.Quantity);
                     if (l.Approximate)
                     {
@@ -1582,6 +1656,7 @@ public sealed class ResultsWindow : Window, IDisposable
                             ImGui.SetTooltip(EstimateTip);
                     }
                     DrawLineNote(line, l.Quantity);
+                    DrawMarkNote(w.WorldId, l);
                     ImGui.TableNextColumn();
                     ImGui.TextUnformatted(l.Quantity.ToString("N0"));
                     ImGui.TableNextColumn();
@@ -1594,6 +1669,283 @@ public sealed class ResultsWindow : Window, IDisposable
             {
                 if (routeOpen)
                     ImGui.EndTable();
+            }
+        }
+    }
+
+    // ---- Items not found ----
+
+    /// <summary>Search tasks of this window that have not ended yet. UI thread only.</summary>
+    internal Task[] RunningSearches => searchTasks.Where(t => !t.IsCompleted).ToArray();
+
+    /// <summary>The search button at the top, the number marked beside it, and the search's progress, failure or "nothing short" line.</summary>
+    private void DrawSearchRow()
+    {
+        bool busy;
+        string status, error;
+        lock (searchGate)
+        {
+            busy = searching;
+            status = searchStatus;
+            error = searchError;
+        }
+
+        var marked = marks.MarkedCount;
+        var clicked = false;
+        ImGui.BeginDisabled(marked == 0 || busy);
+        try
+        {
+            clicked = ImGui.Button("Find items marked as no longer existing###findMissing");
+        }
+        finally
+        {
+            ImGui.EndDisabled();
+        }
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Right-click an item name in the route to mark it as not there.");
+        if (marked > 0)
+        {
+            ImGui.SameLine();
+            ImGui.TextColored(Amber, MissingSearchView.MarkedText(marked));
+        }
+
+        if (busy)
+            ImGui.TextDisabled(status);
+        if (searchNote.Length > 0)
+            ImGui.TextDisabled(searchNote);
+        if (error.Length > 0)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.Loss);
+            try
+            {
+                ImGui.TextWrapped(error);
+            }
+            finally
+            {
+                ImGui.PopStyleColor();
+            }
+        }
+
+        if (clicked)
+            StartSearch();
+    }
+
+    /// <summary>The right-click menu of a route line's item name: the whole line, and each stack when there are several. A tick takes the mark back.</summary>
+    private void DrawNotThereMenu(uint worldId, RouteLine line)
+    {
+        if (!ImGui.BeginPopupContextItem($"##notThere{worldId}_{line.ItemId}"))
+            return;
+        try
+        {
+            var all = line.Stacks.Count > 0 && marks.MarkedOnLine(worldId, line) == line.Stacks.Count;
+            if (ImGui.MenuItem("Not there", string.Empty, all))
+            {
+                if (all)
+                    marks.UnmarkLine(worldId, line);
+                else
+                    marks.MarkLine(worldId, line);
+                MarksChanged(worldId, line.ItemId, !all);
+            }
+            if (line.Stacks.Count < 2)
+                return;
+            ImGui.Separator();
+            // One entry per distinct listing: identical stacks cannot be told apart, so they are counted on one entry.
+            foreach (var listing in marks.ListingsOnLine(worldId, line))
+            {
+                var label = MissingSearchView.StackLabel(line.Stacks[listing.Index], listing.Marked, listing.Count);
+                if (ImGui.MenuItem($"{label}###stack{listing.Index}", string.Empty, listing.Marked == listing.Count))
+                    MarksChanged(worldId, line.ItemId, marks.Toggle(worldId, line, listing.Index));
+            }
+        }
+        finally
+        {
+            ImGui.EndPopup();
+        }
+    }
+
+    private void MarksChanged(uint worldId, uint itemId, bool marked)
+    {
+        searchNote = string.Empty;
+        log.Information(marked
+            ? "Results {Key}: item {ItemId} on world {WorldId} marked not there, {Count} stacks marked in all"
+            : "Results {Key}: item {ItemId} on world {WorldId} mark taken back, {Count} stacks marked in all", key, itemId, worldId, marks.MarkedCount);
+    }
+
+    private void DrawMarkNote(uint worldId, RouteLine line)
+    {
+        var note = MissingSearchView.MarkNote(marks.MarkedOnLine(worldId, line), line.Stacks.Count);
+        if (note != null)
+            ImGui.TextColored(Amber, note);
+    }
+
+    /// <summary>
+    /// Starts the price search for what the marks leave short, with the travel scope and listing age limit of the search behind this
+    /// window. UI thread only. The task works on snapshots and publishes through searchGate.
+    /// </summary>
+    private void StartSearch()
+    {
+        lock (searchGate)
+        {
+            if (searching)
+                return;
+            searchError = string.Empty;
+        }
+        searchNote = string.Empty;
+
+        MissingSearch search;
+        BuildContext searchContext;
+        try
+        {
+            // A follow-up window carries what its own search left out. The first window carries what was marked in the follow-ups.
+            var carried = round?.LeaveOut ?? shared.FollowUpMarks.SelectMany(m => m.Marked).ToList();
+            search = marks.BuildSearch(CurrentSummary(), carried);
+            if (search.Requirements.Count == 0)
+            {
+                searchNote = "Nothing is short, so there is nothing to search for.";
+                log.Information("Results {Key}: nothing is short with {Count} stacks marked, no search made", key, marks.MarkedCount);
+                return;
+            }
+
+            // Read here on the UI thread from the published snapshot: the new window's route ticks count from this moment.
+            var atSearch = new Dictionary<uint, OwnedReading>();
+            foreach (var r in search.Requirements)
+                atSearch[r.ItemId] = owned.Reading(r.ItemId);
+            searchContext = new BuildContext(BuildContext.None.Held, BuildContext.None.FullyCovered, context.MaxAgeHours)
+            {
+                Scope = context.Scope,
+                OnlyWhatILack = shared.OnlyWhatILack,
+                AtBuild = atSearch,
+            };
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "Results {Key}: starting the search for missing items failed", key);
+            lock (searchGate)
+                searchError = "Could not start the search: " + ex.Message;
+            return;
+        }
+
+        int gen;
+        var source = new CancellationTokenSource();
+        var token = source.Token;
+        lock (searchGate)
+        {
+            gen = ++searchGeneration;
+            pendingSearch = null;
+            searching = true;
+            searchStatus = "Looking for the missing items...";
+            searchCts = source;
+        }
+
+        // Snapshots only from here: the task reads no window field.
+        var priceService = service;
+        var pluginLog = log;
+        var windowKey = key;
+        var requirements = search.Requirements;
+        var leaveOut = search.LeaveOut;
+        var nextRound = new MissingRound(leaveOut, shared);
+        var maxAgeHours = searchContext.MaxAgeHours;
+        var filter = new ListingFilter(maxAgeHours > 0 ? TimeSpan.FromHours(maxAgeHours) : null, DateTimeOffset.UtcNow);
+        var report = new SearchProgress(this, gen);
+        var startedMs = Environment.TickCount64;
+        log.Information("Results {Key}: search for missing items starting: {Count} items, {LeftOut} listings left out, scope {Scope}",
+            key, requirements.Count, leaveOut.Count, searchContext.Scope);
+
+        searchTasks.RemoveAll(t => t.IsCompleted);
+        searchTasks.Add(Task.Run(async () =>
+        {
+            try
+            {
+                var found = await priceService.BuildOfferBookAsync(requirements, searchContext.Scope, new ExclusionState(), report, token, filter, leaveOut).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                IReadOnlyList<PlanOption> options;
+                try
+                {
+                    report.Report("Working out the cheapest plans...");
+                    options = PlanFrontier.BuildDetailed(found, PlanFrontier.DefaultWorkBudget, PlanFrontier.DefaultExactWorkBudget, token).Options;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    pluginLog.Warning(ex, "Results {Key}: computing the plan options failed", windowKey);
+                    options = Array.Empty<PlanOption>();
+                }
+                token.ThrowIfCancellationRequested();
+                pluginLog.Information("Results {Key}: search for missing items finished: {Count} items in {Ms} ms", windowKey, found.Items.Count, Environment.TickCount64 - startedMs);
+                report.Finish(() => pendingSearch = (gen, new MissingResult(found, options, searchContext, nextRound)));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                pluginLog.Information("Results {Key}: search for missing items cancelled after {Ms} ms", windowKey, Environment.TickCount64 - startedMs);
+            }
+            catch (Exception ex)
+            {
+                pluginLog.Error(ex, "Results {Key}: search for missing items failed after {Ms} ms", windowKey, Environment.TickCount64 - startedMs);
+                report.Finish(() =>
+                {
+                    searching = false;
+                    searchError = ex is TaskCanceledException { InnerException: TimeoutException }
+                        ? "Could not find prices: a request timed out. Try again."
+                        : "Could not find prices: " + ex.Message;
+                });
+            }
+            finally
+            {
+                source.Dispose();
+            }
+        }));
+    }
+
+    /// <summary>Cancels a running search and makes sure its outcome is never shown. Safe when none runs.</summary>
+    private void CancelSearch()
+    {
+        lock (searchGate)
+        {
+            searchGeneration++;
+            pendingSearch = null;
+            searching = false;
+            searchStatus = string.Empty;
+            searchError = string.Empty;
+            try { searchCts?.Cancel(); } catch (ObjectDisposedException) { }
+            searchCts = null;
+        }
+    }
+
+    /// <summary>On the UI thread: hands a finished search to the host exactly once, if it still belongs to the current generation.</summary>
+    private void TakePendingSearch()
+    {
+        MissingResult result;
+        lock (searchGate)
+        {
+            if (pendingSearch is not { } p || p.Generation != searchGeneration)
+                return;
+            pendingSearch = null;
+            searching = false;
+            result = p.Result;
+        }
+
+        try
+        {
+            host.ShowMissing(listKey, result);
+        }
+        catch (Exception ex)
+        {
+            log.Error(ex, "Results {Key}: opening the window for items not found failed", key);
+            lock (searchGate)
+                searchError = "Could not open the new route: " + ex.Message;
+        }
+    }
+
+    /// <summary>What a search task may touch: its progress text and outcome, under the gate and only while its generation is current.</summary>
+    private sealed class SearchProgress(ResultsWindow owner, int gen) : IProgress<string>
+    {
+        public void Report(string value) => Finish(() => owner.searchStatus = value);
+
+        public void Finish(Action publish)
+        {
+            lock (owner.searchGate)
+            {
+                if (owner.searchGeneration == gen && owner.searching)
+                    publish();
             }
         }
     }

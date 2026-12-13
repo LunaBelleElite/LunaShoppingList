@@ -30,7 +30,7 @@ public static class RouteSummarizer
 
         // Price every (item, world) as whole stacks first, so each line can also carry its item's totals over all worlds.
         var allocated = new Dictionary<uint, long>();
-        var priced = new List<(uint ItemId, uint WorldId, string WorldName, LinePrice Price)>();
+        var priced = new List<(uint ItemId, uint WorldId, WorldOffer Offer, LinePrice Price)>();
         foreach (var ((itemId, worldId), requested) in summed)
         {
             var offer = FindWorld(items[itemId], worldId)!;
@@ -39,20 +39,21 @@ public static class RouteSummarizer
                 continue;
 
             allocated[itemId] = allocated.GetValueOrDefault(itemId) + price.Quantity;
-            priced.Add((itemId, worldId, offer.WorldName, price));
+            priced.Add((itemId, worldId, offer, price));
         }
 
         var perWorld = new Dictionary<uint, (string Name, List<RouteLine> Lines)>();
-        foreach (var (itemId, worldId, worldName, price) in priced)
+        foreach (var (itemId, worldId, offer, price) in priced)
         {
             if (!perWorld.TryGetValue(worldId, out var world))
             {
-                world = (worldName, new List<RouteLine>());
+                world = (offer.WorldName, new List<RouteLine>());
                 perWorld[worldId] = world;
             }
             world.Lines.Add(new RouteLine(itemId, price.Quantity, price.Cost, price.MinUnitPrice, price.MaxUnitPrice, price.OldestReview)
             {
                 StackSizes = price.StackSizes,
+                Stacks = price.StackIndices.Select(i => offer.Steps[i]).ToList(),
                 Approximate = price.Approximate,
                 ItemNeeded = items[itemId].Needed,
                 ItemBought = (int)Math.Min(allocated[itemId], int.MaxValue),

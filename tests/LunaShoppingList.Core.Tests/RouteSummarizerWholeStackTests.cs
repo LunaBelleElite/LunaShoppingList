@@ -253,4 +253,18 @@ public class RouteSummarizerWholeStackTests
             }
         }
     }
+
+    // The chosen stacks are the first and third steps of the ladder, not the first two.
+    [Fact]
+    public void ALineCarriesTheChosenPriceStepsInTheOrderOfItsStackSizes()
+    {
+        var at = new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero);
+        PriceStep[] ladder = [new(1, 6, false, at), new(50, 5, false, at), new(2, 4, true, at.AddDays(-1))];
+        var book = new OfferBook([new ItemOffers(5, 10, [new WorldOffer(30, "Gamma", ladder)])], Array.Empty<SkippedItem>());
+
+        var line = RouteSummarizer.Summarize(book, [new AllocationLine(5, 30, 10)]).Worlds[0].Lines[0];
+
+        Assert.Equal(new[] { new PriceStep(1, 6, false, at), new PriceStep(2, 4, true, at.AddDays(-1)) }, line.Stacks);
+        Assert.Equal(new[] { 6, 4 }, line.StackSizes);
+    }
 }

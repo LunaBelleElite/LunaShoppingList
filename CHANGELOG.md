@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0.0 - 2026-12-13
+
+- Listing already sold? Right-click the item in the route and mark it **Not there**.
+- **Find items marked as no longer existing** then gives you a new route for just those items, in a second window.
+
 ## 1.3.0.0 - 2026-12-12
 
 - The results now count down as you buy, and finished items and worlds are marked done. The world name tooltip no longer says Lifestream is missing when you have it.

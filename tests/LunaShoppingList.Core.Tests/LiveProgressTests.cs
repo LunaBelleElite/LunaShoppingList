@@ -681,4 +681,46 @@ public class LiveProgressTests
     {
         Assert.Equal(expected, LiveProgress.Text(lack, new ItemProgress(Item, have, total)));
     }
+
+    // ---- Credited worlds only (the window for what was not there) ----
+
+    private static (int A, int B) Got(LiveProgress p, RouteSummary route, bool creditedWorldsOnly)
+    {
+        var r = p.Route(route, creditedWorldsOnly);
+        return (r[WorldA].Lines[0].Got, r[WorldB].Lines[0].Got);
+    }
+
+    [Fact]
+    public void Route_CreditedWorldsOnly_WhatIsMoreThanThisWorldsShareDoesNotSpill()
+    {
+        var p = Off(200, Bags(0));
+        See(p, Bags(150), WorldB);
+
+        Assert.Equal((0, 100), Got(p, TwoWorlds(), true));
+        Assert.Equal((50, 100), Got(p, TwoWorlds(), false));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Elsewhere)]
+    public void Route_CreditedWorldsOnly_AnArrivalOnNoWorldOfTheRouteTicksNothing(uint? world)
+    {
+        var p = Off(200, Bags(0));
+        See(p, Bags(100), world);
+
+        Assert.Equal((0, 0), Got(p, TwoWorlds(), true));
+        Assert.Equal((false, false), (p.Route(TwoWorlds(), true)[WorldA].Done, p.Route(TwoWorlds(), true)[WorldB].Done));
+    }
+
+    [Fact]
+    public void Route_CreditedWorldsOnly_ADoneItemStillTicksEveryLine()
+    {
+        var p = Off(200, Bags(0));
+        See(p, Bags(200), Elsewhere);
+
+        var r = p.Route(TwoWorlds(), true);
+
+        Assert.Equal((true, true), (r[WorldA].Done, r[WorldB].Done));
+        Assert.Equal((100, 100), Got(p, TwoWorlds(), true));
+    }
 }

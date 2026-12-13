@@ -278,8 +278,10 @@ public sealed class LiveProgress
     /// What is done on the route being shown (hand edits included), by world id, as of the last <see cref="Observe"/> of each
     /// item. Settled arrivals go first to the worlds the player was on when they showed; the rest fills the route in its own
     /// order. A done item ticks its lines at once. Ticked stacks stay ticked for as long as the line is unchanged.
+    /// With <paramref name="creditedWorldsOnly"/>, nothing spills: an arrival ticks only lines on the world it was first seen on,
+    /// and one on an unknown world or a world not on the route ticks nothing.
     /// </summary>
-    public IReadOnlyDictionary<uint, WorldProgress> Route(RouteSummary route)
+    public IReadOnlyDictionary<uint, WorldProgress> Route(RouteSummary route, bool creditedWorldsOnly = false)
     {
         ArgumentNullException.ThrowIfNull(route);
         var got = new Dictionary<(uint Item, uint World), int>();
@@ -291,8 +293,9 @@ public sealed class LiveProgress
             foreach (var (world, units) in item.Credits)
                 foreach (var (_, line) in mine.Where(l => l.WorldId == world))
                     Give(world, line, units);
-            foreach (var (world, line) in mine)
-                Give(world, line, int.MaxValue);
+            if (!creditedWorldsOnly)
+                foreach (var (world, line) in mine)
+                    Give(world, line, int.MaxValue);
 
             void Give(uint world, RouteLine line, int most)
             {

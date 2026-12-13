@@ -12,6 +12,7 @@ namespace LunaShoppingList.Windows;
 internal sealed class WindowManager : IWindowHost, IDisposable
 {
     private const string ResultsTitleSuffix = " - where to buy";
+    private const string MissingTitleSuffix = " - new route for items not found";
 
     private readonly Configuration config;
     private readonly IArtisanListSource artisan;
@@ -31,7 +32,13 @@ internal sealed class WindowManager : IWindowHost, IDisposable
 
     private readonly Dictionary<string, ListWindow> listWindows = new();
     private readonly Dictionary<string, ResultsWindow> resultsWindows = new();
+    // The window for the items not found, at most one per list, and the list's title as its results window was opened with.
+    private readonly Dictionary<string, ResultsWindow> missingWindows = new();
+    private readonly Dictionary<string, string> resultTitles = new();
     private readonly Queue<Action> pending = new();
+
+    // Searches of closed results windows that were cancelled but had not ended yet. Unload waits for them too.
+    private readonly List<Task> endingSearches = new();
 
     // Closed list windows whose cancelled build had not ended yet. Unload waits for them too, and disposing
     // them again once the build has ended releases their cancellation source.
@@ -90,12 +97,12 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         AddList(key, list.Name, null, null, id);
     }
 
-    /// <summary>Closes the list window and the results window of a custom list; a running build is cancelled. Safe if neither is open.</summary>
+    /// <summary>Closes the list window and the results windows of a custom list; a running build or search is cancelled. Safe if none is open.</summary>
     public void CloseCustomList(string id)
     {
         var key = CustomKey(id);
         CloseList(key);
-        OnResultsClosed(key);
+        HideResults(key);
     }
 
     /// <summary>Raised by <see cref="RefreshCustomList"/> with the list id, so the list browser can drop what it worked out from the old list.</summary>
@@ -110,17 +117,24 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     }
 
     /// <summary>
-    /// Gives an open list window and results window of a custom list the list's saved name. Only the titles change:
-    /// rows and a running build are left alone. Safe if neither is open.
+    /// Gives an open list window and results windows of a custom list the list's saved name. Only the titles change:
+    /// rows and a running build are left alone. Safe if none is open.
     /// </summary>
     public void RenameCustomList(string id)
     {
         var key = CustomKey(id);
         if (listWindows.TryGetValue(key, out var window))
             window.RenameCustomList();
-        if (resultsWindows.TryGetValue(key, out var results) && config.FindCustomList(id) is { } list)
+        if (config.FindCustomList(id) is not { } list)
+            return;
+        resultTitles[key] = list.Name;
+        if (resultsWindows.TryGetValue(key, out var results))
             results.WindowName = list.Name + ResultsTitleSuffix + "###lsl-results-" + key;
+        if (missingWindows.TryGetValue(key, out var missing))
+            missing.WindowName = list.Name + MissingTitleSuffix + "###lsl-results-" + MissingKey(key);
     }
+
+    private static string MissingKey(string key) => key + "-missing";
 
     private static string CustomKey(string id) => "custom-" + id;
 
@@ -159,22 +173,48 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     public void ShowResults(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context)
     {
         var startedMs = Environment.TickCount64;
+        resultTitles[key] = title;
         if (resultsWindows.TryGetValue(key, out var existing))
         {
             log.Information("Updating results window {Key}: {Count} items", key, book.Items.Count);
             existing.Update(book, options, context);
+            // The new prices replace everything an earlier search for items not found was based on.
+            CloseMissing(key);
             existing.IsOpen = true;
             existing.BringToFront();
             log.Information("Updated results window {Key} in {Ms} ms", key, Environment.TickCount64 - startedMs);
             return;
         }
         log.Information("Opening results window {Key}: {Count} items", key, book.Items.Count);
-        var window = new ResultsWindow(key, title + ResultsTitleSuffix, book, options, context, items, owned, lifestream, DataCenterOf, worlds, config, sellingPrices, service.IsMarketable, OnResultsClosed, log);
+        var window = CreateResults(key, title + ResultsTitleSuffix, book, options, context, null, OnResultsClosed);
+        CloseMissing(key);
         resultsWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
         log.Information("Opened results window {Key} in {Ms} ms", key, Environment.TickCount64 - startedMs);
     }
+
+    /// <inheritdoc />
+    public void ShowMissing(string key, MissingResult result)
+    {
+        if (missingWindows.TryGetValue(key, out var existing))
+        {
+            log.Information("Updating results window {Key}: {Count} items not found", MissingKey(key), result.Book.Items.Count);
+            existing.Update(result.Book, result.Options, result.Context, result.Round);
+            existing.IsOpen = true;
+            existing.BringToFront();
+            return;
+        }
+        log.Information("Opening results window {Key}: {Count} items not found", MissingKey(key), result.Book.Items.Count);
+        var title = resultTitles.GetValueOrDefault(key, key) + MissingTitleSuffix;
+        var window = CreateResults(key, title, result.Book, result.Options, result.Context, result.Round, CloseMissing);
+        missingWindows[key] = window;
+        window.IsOpen = true;
+        pending.Enqueue(() => WindowSystem.AddWindow(window));
+    }
+
+    private ResultsWindow CreateResults(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round, Action<string> onClosed)
+        => new(key, title, book, options, context, round, items, owned, lifestream, DataCenterOf, worlds, config, service, sellingPrices, this, onClosed, log);
 
     // World id to data center name, built from the game's world list on first use (UI thread) and kept once it has entries.
     private Dictionary<uint, string>? dataCenters;
@@ -196,15 +236,26 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     }
 
     /// <inheritdoc />
-    public void HideResults(string key) => OnResultsClosed(key);
-
-    private void OnResultsClosed(string key)
+    public void HideResults(string key)
     {
-        if (!resultsWindows.Remove(key, out var window)) return;
-        log.Information("Closing results window {Key}", key);
+        OnResultsClosed(key);
+        CloseMissing(key);
+    }
+
+    // The user closing the results window leaves the window for items not found open.
+    private void OnResultsClosed(string key) => CloseResultsWindow(resultsWindows, key, key);
+
+    private void CloseMissing(string key) => CloseResultsWindow(missingWindows, key, MissingKey(key));
+
+    private void CloseResultsWindow(Dictionary<string, ResultsWindow> registry, string key, string windowKey)
+    {
+        if (!registry.Remove(key, out var window)) return;
+        log.Information("Closing results window {Key}", windowKey);
         window.Dispose();
+        endingSearches.RemoveAll(t => t.IsCompleted);
+        endingSearches.AddRange(window.RunningSearches);
         pending.Enqueue(() => WindowSystem.RemoveWindow(window));
-        log.Information("Closed results window {Key}", key);
+        log.Information("Closed results window {Key}", windowKey);
     }
 
     /// <inheritdoc />
@@ -246,7 +297,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     }
 
     /// <summary>
-    /// Cancels every build first, then waits once, about a second in total, for all of them (including builds of
+    /// Cancels every build and search first, then waits once, about a second in total, for all of them (including those of
     /// windows already closed) so none is still using the HTTP client when the plugin disposes it.
     /// </summary>
     public void Dispose()
@@ -260,8 +311,15 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         foreach (var w in all)
             DisposeQuietly(w);
 
-        var running = all.SelectMany(w => w.RunningBuilds).ToArray();
-        log.Debug("Disposing {Lists} list windows and {Results} results windows; waiting for {Builds} builds", all.Count, resultsWindows.Count, running.Length);
+        var results = resultsWindows.Values.Concat(missingWindows.Values).ToList();
+        foreach (var r in results)
+            r.Dispose();
+
+        var running = all.SelectMany(w => w.RunningBuilds)
+            .Concat(results.SelectMany(r => r.RunningSearches))
+            .Concat(endingSearches.Where(t => !t.IsCompleted))
+            .ToArray();
+        log.Debug("Disposing {Lists} list windows and {Results} results windows; waiting for {Builds} builds and searches", all.Count, results.Count, running.Length);
         try
         {
             Task.WaitAll(running, TimeSpan.FromSeconds(1));
@@ -276,9 +334,9 @@ internal sealed class WindowManager : IWindowHost, IDisposable
             DisposeQuietly(w);
         closingWindows.Clear();
         listWindows.Clear();
-        foreach (var r in resultsWindows.Values)
-            r.Dispose();
+        endingSearches.Clear();
         resultsWindows.Clear();
+        missingWindows.Clear();
         WindowSystem.RemoveAllWindows();
     }
 

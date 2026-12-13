@@ -1224,6 +1224,7 @@ public sealed class ListWindow : Window, IDisposable
         {
             Finals = finals,
             OnlyWhatILack = onlyWhatILack,
+            Scope = scope,
             AtBuild = atBuild,
         };
 
@@ -1257,6 +1258,7 @@ public sealed class ListWindow : Window, IDisposable
             {
                 Finals = finals,
                 OnlyWhatILack = onlyWhatILack,
+                Scope = scope,
                 AtBuild = atBuild,
             };
         }

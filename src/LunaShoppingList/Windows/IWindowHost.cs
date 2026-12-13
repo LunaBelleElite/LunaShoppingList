@@ -17,6 +17,9 @@ internal sealed record BuildContext(IReadOnlyDictionary<uint, int> Held, IReadOn
     /// </summary>
     public bool OnlyWhatILack { get; init; }
 
+    /// <summary>The travel scope the prices were asked for, so a follow-up search for items not found uses the same one.</summary>
+    public TravelScopeKind Scope { get; init; } = TravelScopeKind.CrossWorld;
+
     /// <summary>The owned counts of every ticked item when the build started, for live progress. Empty gives no progress.</summary>
     public IReadOnlyDictionary<uint, OwnedReading> AtBuild { get; init; } = new Dictionary<uint, OwnedReading>();
 
@@ -24,7 +27,32 @@ internal sealed record BuildContext(IReadOnlyDictionary<uint, int> Held, IReadOn
     public static readonly BuildContext None = new(new Dictionary<uint, int>(), [], 0);
 }
 
-/// <summary>What a list window needs from whoever owns the windows: open its results window, and tell it when the list window closes.</summary>
+/// <summary>
+/// The item counts of a list's first results window, shared by the follow-up windows so they all show the same "got X of Y".
+/// The tracker is observed on the UI thread only, and goes on being observed after the first window has closed.
+/// </summary>
+/// <param name="Tracker">The first build's tracker.</param>
+/// <param name="Recorded">The items it records.</param>
+/// <param name="OnlyWhatILack">"Buy only what I lack" as it was at that build.</param>
+/// <param name="ListQuantities">The list quantity per item as that build had it.</param>
+internal sealed record SharedItemProgress(LiveProgress Tracker, IReadOnlyList<uint> Recorded, bool OnlyWhatILack, IReadOnlyDictionary<uint, int> ListQuantities)
+{
+    /// <summary>
+    /// The marks of each follow-up route shown since that build, replaced or closed ones included, so that the first window's
+    /// search does not offer those listings again. UI thread only.
+    /// </summary>
+    public List<MissingStacks> FollowUpMarks { get; } = [];
+}
+
+/// <summary>What a follow-up window needs beyond an ordinary build.</summary>
+/// <param name="LeaveOut">The listings its search left out; its own next search carries them.</param>
+/// <param name="Shared">The first window's item counts.</param>
+internal sealed record MissingRound(IReadOnlyList<StackKey> LeaveOut, SharedItemProgress Shared);
+
+/// <summary>The outcome of a search for items not found. <paramref name="Context"/>'s <see cref="BuildContext.AtBuild"/> was read when the search started.</summary>
+internal sealed record MissingResult(OfferBook Book, IReadOnlyList<PlanOption> Options, BuildContext Context, MissingRound Round);
+
+/// <summary>What the windows need from whoever owns them: open and close results windows, and tell it when a list window closes.</summary>
 internal interface IWindowHost
 {
     /// <summary>
@@ -34,10 +62,16 @@ internal interface IWindowHost
     void ShowResults(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context);
 
     /// <summary>
-    /// Removes the results window for <paramref name="key"/> if one is open (its old plan no longer matches the list). Safe if none
-    /// is open. Called on the UI thread.
+    /// Removes the results window and the window for items not found of <paramref name="key"/>, whichever are open (their old plans
+    /// no longer match the list). Safe if none is open. Called on the UI thread.
     /// </summary>
     void HideResults(string key);
+
+    /// <summary>
+    /// Opens the window for the items not found of the list <paramref name="key"/>, or updates and focuses it if it is already open.
+    /// Called on the UI thread.
+    /// </summary>
+    void ShowMissing(string key, MissingResult result);
 
     /// <summary>The list window for <paramref name="key"/> was closed: dispose it and cancel its build. Its results window stays open.</summary>
     void CloseList(string key);

@@ -377,4 +377,41 @@ public class ShoppingListServiceTests
         Assert.Equal(2, w.Steps.Count);
         Assert.Equal(2, w.UnitsForSale);
     }
+
+    // ---- Leaving listings out ----
+
+    [Fact]
+    public async Task OfferBook_LeaveOut_RemovesThatManyMatchingListingsFromWhatIsOffered()
+    {
+        var c = new FakeClient
+        {
+            Respond = (scope, _) => scope == "Uni1"
+                ? [new ItemListings(1, [L(1, A1, 10, 5), L(1, A1, 10, 5), L(1, A1, 20, 5)])]
+                : [new ItemListings(1, [L(1, B1, 10, 5)])],
+        };
+
+        var book = await Svc(c).BuildOfferBookAsync([new(1, 5)], TravelScopeKind.CrossWorld, new ExclusionState(), null, default,
+            leaveOut: [new StackKey(1, A1.Id, 10, 5, false)]);
+
+        var item = Assert.Single(book.Items);
+        Assert.Equal(new[] { 10, 20 }, item.Worlds.Single(w => w.WorldId == A1.Id).Steps.Select(s => s.UnitPrice));
+        Assert.Equal(new[] { 10 }, item.Worlds.Single(w => w.WorldId == B1.Id).Steps.Select(s => s.UnitPrice));
+    }
+
+    // The age filter would drop the old twin anyway, so leaving the old one out would bring the missing listing straight back.
+    [Fact]
+    public async Task OfferBook_LeaveOutWithAnAgeFilter_TakesTheListingThatWouldHaveBeenOffered()
+    {
+        var c = new FakeClient
+        {
+            Respond = (scope, _) => scope == "Uni1"
+                ? [new ItemListings(1, [L(1, A1, 10, 5) with { LastReview = T0.AddDays(-30) }, L(1, A1, 10, 5)])]
+                : [new ItemListings(1, [])],
+        };
+
+        var book = await Svc(c).BuildOfferBookAsync([new(1, 5)], TravelScopeKind.CrossWorld, new ExclusionState(), null, default,
+            new ListingFilter(TimeSpan.FromDays(7), T0), [new StackKey(1, A1.Id, 10, 5, false)]);
+
+        Assert.Empty(Assert.Single(book.Items).Worlds);
+    }
 }
