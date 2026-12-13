@@ -131,6 +131,14 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     private bool externalChanged;
     private long nextExternalRoundMs;
     private bool externalErrorLogged;
+    // The log side of a query round: a round runs from the first queued item to the empty queue, and only rounds the gate
+    // lets through are written, because identical rounds repeat every few seconds while a window is open.
+    private readonly RoundLogGate externalLogGate = new();
+    private bool externalRunActive;
+    private bool externalRunLogged;
+    private bool externalFresh;
+    private int externalRunDone;
+    private long externalRunStartMs;
 
     private bool dirty;
     // Only capture times moved forward; written with the next real save or on unload, not on its own.
@@ -138,7 +146,7 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     private long saveDueMs;
     private bool saveBlocked;
     private bool saveErrorLogged;
-    private long lastTickErrorMs = long.MinValue;
+    private long? lastTickErrorMs; // null until the first error: subtracting from long.MinValue overflows
 
     // Records of characters switched away from whose save failed, retried until written (content id -> record).
     private readonly Dictionary<ulong, OwnedCache> pendingSaves = new();
@@ -149,6 +157,10 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     private ulong visitId;
     private bool visitCaptured;
     private DateTimeOffset visitLastVerifiedUtc;
+    // Whether the first read of this visit, house visit or saddlebag opening is already in the log.
+    private bool visitReadLogged;
+    private bool houseReadLogged;
+    private bool saddlebagReadLogged;
 
     // The house the character is inside, if any (0 = none), with the same visit bookkeeping as a retainer.
     private HouseVisitGate houseGate = new();
@@ -169,6 +181,16 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         allaganCurrentCharacter = pi.GetIpcSubscriber<ulong>("AllaganTools.CurrentCharacter");
         allaganCountsByOwner = pi.GetIpcSubscriber<uint, bool, uint[], bool, Dictionary<ulong, uint>>("AllaganTools.GetItemCountsByCharacter");
         framework.Update += OnUpdate;
+    }
+
+    /// <summary>The published record and whose it is (content id 0 = nobody). The record is never changed after publishing.</summary>
+    internal (ulong ContentId, OwnedCache Cache) Current
+    {
+        get
+        {
+            var s = Volatile.Read(ref snapshot);
+            return (s.ContentId, s.Cache);
+        }
     }
 
     /// <summary>Whether any retainer of the current character was ever captured.</summary>
@@ -208,6 +230,16 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     /// safe to call from the draw thread every frame. Asking also marks the item for the next AllaganTools query.
     /// </summary>
     public OwnedSummary Summarize(uint itemId) => SummarizeFrom(Volatile.Read(ref snapshot), itemId);
+
+    /// <summary>
+    /// <see cref="Summarize"/> and the record it was made from, both from ONE read of the published snapshot, for live progress.
+    /// Allocates a little; the results window calls it four times a second per item, never per frame.
+    /// </summary>
+    public OwnedReading Reading(uint itemId)
+    {
+        var s = Volatile.Read(ref snapshot);
+        return OwnedReading.From(s.ContentId, SummarizeFrom(s, itemId), s.Cache);
+    }
 
     private OwnedSummary SummarizeFrom(Snapshot s, uint itemId)
     {
@@ -255,7 +287,7 @@ internal sealed unsafe class OwnedItemsService : IDisposable
             catch (Exception ex)
             {
                 // Never once per frame: a fault that repeats every tick is logged at most once a minute.
-                if (ms - lastTickErrorMs >= ErrorLogIntervalMs)
+                if (lastTickErrorMs is not long loggedAt || ms - loggedAt >= ErrorLogIntervalMs)
                 {
                     lastTickErrorMs = ms;
                     log.Warning(ex, "Counting owned items failed");
@@ -301,6 +333,8 @@ internal sealed unsafe class OwnedItemsService : IDisposable
 
     private void SwitchCharacter(ulong newId, long ms)
     {
+        var startedMs = Environment.TickCount64;
+        log.Debug("Switching the owned-items record (character logged in: {LoggedIn})", newId != 0);
         // Finish the old character completely before anything of the new one is read: the two are never mixed.
         EndVisit();
         EndHouseVisit();
@@ -334,6 +368,8 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         nextExternalRoundMs = 0;
         DropExternal();
         publishNeeded = true;
+        saddlebagReadLogged = false;
+        log.Debug("Owned-items record ready: {Retainers} retainers, {Houses} houses in {Ms} ms", working.RetainerCount, working.HouseCount, Environment.TickCount64 - startedMs);
     }
 
     private string CachePath(ulong id) => Path.Combine(pi.GetPluginConfigDirectory(), $"owned-{id}.json");
@@ -420,11 +456,14 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     {
         var path = CachePath(id);
         var temp = path + ".tmp";
+        var startedMs = Environment.TickCount64;
+        log.Debug("Saving the owned-items record");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(temp, cache.ToJson());
             File.Move(temp, path, overwrite: true);
+            log.Debug("Saved the owned-items record in {Ms} ms", Environment.TickCount64 - startedMs);
             return true;
         }
         catch (Exception ex)
@@ -461,7 +500,12 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     {
         if (!AllLoaded(BagTypes))
             return;
+        var first = live is null;
+        if (first)
+            log.Debug("Reading the bags and crystals");
         var counts = Count(BagTypes);
+        if (first)
+            log.Debug("Read the bags and crystals: {Kinds} item kinds", counts.Count);
         if (live is not null && OwnedCounting.SameCounts(counts, live))
             return;
         live = counts;
@@ -473,8 +517,16 @@ internal sealed unsafe class OwnedItemsService : IDisposable
     private void CaptureSaddlebag(DateTimeOffset now)
     {
         // Read only while the saddlebag window is on screen and its containers are loaded; otherwise the record stays as it was.
-        if (!SaddlebagOpen() || !AllLoaded(SaddlebagTypes))
+        var open = SaddlebagOpen();
+        if (!open)
+            saddlebagReadLogged = false;
+        if (!open || !AllLoaded(SaddlebagTypes))
             return;
+        if (!saddlebagReadLogged)
+        {
+            saddlebagReadLogged = true;
+            log.Debug("Reading the saddlebag");
+        }
         var counts = Count(SaddlebagTypes);
         foreach (var type in PremiumSaddlebagTypes)
         {
@@ -488,6 +540,8 @@ internal sealed unsafe class OwnedItemsService : IDisposable
             return;
         working.ReplaceSaddlebag(now, counts);
         MarkChanged(Environment.TickCount64, contentsChanged: !same);
+        if (!same)
+            log.Information("Filed the saddlebag: {Kinds} item kinds, {Total} items", counts.Count, counts.Values.Sum(v => (long)v));
     }
 
     private bool SaddlebagOpen()
@@ -521,6 +575,11 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         // The gate waits after every change of retainer and wants the same contents twice before the first capture.
         if (!gate.ShouldRead(id, ready, ms))
             return;
+        if (!visitReadLogged)
+        {
+            visitReadLogged = true;
+            log.Debug("Reading retainer ..{Retainer}", SessionLog.ShortId(id));
+        }
 
         // Each container is counted on its own so the record says where an item is, not just that it is there.
         var places = new Dictionary<RetainerPlace, IReadOnlyDictionary<uint, int>>();
@@ -540,6 +599,9 @@ internal sealed unsafe class OwnedItemsService : IDisposable
             working.ReplaceRetainer(id, name, now, places);
             // The first capture of a visit is saved even when nothing changed, so the record says this visit happened.
             MarkChanged(ms, contentsChanged: !visitCaptured || !same);
+            if (!visitCaptured || !same)
+                log.Information("Filed retainer ..{Retainer}: {Kinds} item kinds, {Total} items", SessionLog.ShortId(id),
+                    places.Values.SelectMany(p => p.Keys).Distinct().Count(), places.Values.SelectMany(p => p.Values).Sum(v => (long)v));
         }
         visitCaptured = true;
         visitLastVerifiedUtc = now;
@@ -576,6 +638,7 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         visitId = id;
         visitCaptured = false;
         visitLastVerifiedUtc = default;
+        visitReadLogged = false;
     }
 
     private RetainerSnapshot? FindRetainer(ulong id)
@@ -623,6 +686,11 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         // The gate waits after every change of house and wants the same contents twice before the first capture.
         if (!houseGate.ShouldRead(id, ready, ms))
             return;
+        if (!houseReadLogged)
+        {
+            houseReadLogged = true;
+            log.Debug("Reading house ..{House}", SessionLog.ShortId(id));
+        }
 
         var places = new Dictionary<HousePlace, IReadOnlyDictionary<uint, int>>
         {
@@ -643,6 +711,9 @@ internal sealed unsafe class OwnedItemsService : IDisposable
             working.ReplaceHouse(id, label, now, places);
             // The first capture of a visit is saved even when nothing changed, so the record says this visit happened.
             MarkChanged(ms, contentsChanged: !houseVisitCaptured || !same);
+            if (!houseVisitCaptured || !same)
+                log.Information("Filed house ..{House}: {Kinds} item kinds, {Total} items", SessionLog.ShortId(id),
+                    places.Values.SelectMany(p => p.Keys).Distinct().Count(), places.Values.SelectMany(p => p.Values).Sum(v => (long)v));
         }
         houseVisitCaptured = true;
         houseVisitLastVerifiedUtc = now;
@@ -692,6 +763,7 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         houseVisitId = id;
         houseVisitCaptured = false;
         houseVisitLastVerifiedUtc = default;
+        houseReadLogged = false;
     }
 
     private HouseSnapshot? FindHouse(ulong id)
@@ -729,14 +801,20 @@ internal sealed unsafe class OwnedItemsService : IDisposable
                 QueueExternal(item);
         }
         while (newlyWanted.TryDequeue(out var fresh))
+        {
+            externalFresh = true;
             QueueExternal(fresh);
+        }
 
         if (externalQueue.Count > 0)
         {
             try
             {
+                StartExternalRun(ms);
                 if (!ExternalReady())
                 {
+                    if (externalRunLogged)
+                        log.Debug("Allagan Tools count query stopped: it is not ready or is tracking another character");
                     DropExternal();
                     return;
                 }
@@ -749,6 +827,7 @@ internal sealed unsafe class OwnedItemsService : IDisposable
                 {
                     externalQueued.Remove(item);
                     var count = RetainerCountFromAllagan(item);
+                    externalRunDone++;
                     if (!externalCounts.TryGetValue(item, out var had) || had != count)
                     {
                         externalCounts[item] = count;
@@ -756,15 +835,21 @@ internal sealed unsafe class OwnedItemsService : IDisposable
                     }
                 }
                 externalErrorLogged = false;
+                if (externalQueue.Count == 0)
+                    EndExternalRun();
             }
             catch (IpcNotReadyError)
             {
                 // Not installed or not loaded: a normal state, shown as no external source.
+                if (externalRunLogged)
+                    log.Debug("Allagan Tools count query stopped: it is not loaded");
                 DropExternal();
                 return;
             }
             catch (Exception ex)
             {
+                if (externalRunLogged)
+                    log.Debug("Allagan Tools count query failed after {Count} items", externalRunDone);
                 DropExternal();
                 if (!externalErrorLogged)
                 {
@@ -781,6 +866,28 @@ internal sealed unsafe class OwnedItemsService : IDisposable
             external = externalAvailable ? new Dictionary<uint, int>(externalCounts) : null;
             publishNeeded = true;
         }
+    }
+
+    // Called with a non-empty queue; does nothing while a round is already running or Allagan Tools is not there.
+    private void StartExternalRun(long ms)
+    {
+        if (externalRunActive || !allaganInitialized.HasFunction || !allaganCurrentCharacter.HasFunction || !allaganCountsByOwner.HasFunction)
+            return;
+        externalRunActive = true;
+        externalRunDone = 0;
+        externalRunStartMs = ms;
+        externalRunLogged = externalLogGate.Allow(externalQueue.Count, externalFresh, ms);
+        externalFresh = false;
+        if (externalRunLogged)
+            log.Debug("Allagan Tools count query starting: {Count} items", externalQueue.Count);
+    }
+
+    private void EndExternalRun()
+    {
+        if (externalRunLogged)
+            log.Debug("Allagan Tools count query done: {Count} items in {Ms} ms", externalRunDone, Environment.TickCount64 - externalRunStartMs);
+        externalRunActive = false;
+        externalRunLogged = false;
     }
 
     private void QueueExternal(uint item)
@@ -819,6 +926,8 @@ internal sealed unsafe class OwnedItemsService : IDisposable
         externalCounts.Clear();
         externalQueue.Clear();
         externalQueued.Clear();
+        externalRunActive = false;
+        externalRunLogged = false;
         externalChanged = false;
         externalAvailable = false;
         if (external is not null)

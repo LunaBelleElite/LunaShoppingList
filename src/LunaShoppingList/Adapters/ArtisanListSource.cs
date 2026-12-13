@@ -36,14 +36,18 @@ public sealed class ArtisanListSource : IArtisanListSource
     public IReadOnlyList<ArtisanListInfo> GetLists()
     {
         IReadOnlyList<ArtisanListInfo> all;
+        var startedMs = Environment.TickCount64;
+        log.Debug("Asking Artisan for its lists");
         try
         {
             var sub = pi.GetIpcSubscriber<Dictionary<int, string>>("Artisan.GetLists");
             var lists = sub.InvokeFunc();
             all = lists.Select(kv => new ArtisanListInfo(kv.Key, kv.Value)).ToList();
+            log.Debug("Artisan answered with {Count} lists in {Ms} ms", all.Count, Environment.TickCount64 - startedMs);
         }
         catch (IpcNotReadyError)
         {
+            log.Debug("Artisan is not ready or not installed");
             all = [];
         }
         catch (IpcError ex)
@@ -106,6 +110,8 @@ public sealed class ArtisanListSource : IArtisanListSource
             if (cached != null && stamp == cachedStamp)
                 return cached;
 
+            var startedMs = Environment.TickCount64;
+            log.Debug("Reading Artisan's config file");
             string text;
             // Delete sharing too: Artisan saves by replacing the file, which our open handle must not block.
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -114,6 +120,7 @@ public sealed class ArtisanListSource : IArtisanListSource
 
             cached = ArtisanConfigParser.ParseLists(text);
             cachedStamp = stamp;
+            log.Debug("Read Artisan's config: {Lists} lists, {Chars} characters in {Ms} ms", cached.Count, text.Length, Environment.TickCount64 - startedMs);
             return cached;
         }
         // InvalidDataException is what ArtisanConfigParser throws for malformed JSON or a missing list key,

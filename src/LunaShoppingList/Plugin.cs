@@ -21,6 +21,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IGameInventory GameInventory { get; private set; } = null!;
     [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
     [PluginService] internal static ICondition Condition { get; private set; } = null!;
+    [PluginService] internal static IClientState ClientState { get; private set; } = null!;
 
     private const string CommandName = "/lsl";
 
@@ -42,63 +43,96 @@ public sealed class Plugin : IDalamudPlugin
     internal AllaganCraftListAdapter CraftLists { get; }
     private readonly DiagnosticDump diagnosticDump;
     private readonly LunaShoppingListIpc? ipc;
+    private readonly PluginLogFile? logFile;
+    private readonly DiagnosticReportWriter supportLog;
+    private int failedSteps;
 
     public Plugin()
     {
-        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        // First of all: every later log call, Debug and Verbose included, is also kept in the plugin's own log file.
+        logFile = OpenLogFile();
+        Log = new CapturingPluginLog(Log, logFile, () => DateTimeOffset.UtcNow);
 
-        RecipeData = new LuminaRecipeData(DataManager, Log);
-        RecipeData.WarmUp();
-        ItemInfo = new LuminaItemInfo(DataManager, Log);
-        ItemInfo.WarmUp();
-        ItemSources = new LuminaItemSources(DataManager, Log);
-        ItemSources.WarmUp();
-        DropSources = HttpDropSources.Create(Log, PluginInterface.GetPluginConfigDirectory());
-        DropSources.WarmUp();
-        WorldData = new DalamudWorldData(PlayerState, DataManager);
-        ArtisanLists = new ArtisanListSource(PluginInterface, Log);
-        HttpGetter = new HttpClientGetter();
-        var universalis = new UniversalisClient(HttpGetter, TimeSpan.FromMinutes(10), () => DateTimeOffset.UtcNow);
-        // The selling-world price lookup has its own client with no cache, so choosing a world again is never answered from the 10-minute cache.
-        var sellingPrices = new UniversalisClient(HttpGetter, TimeSpan.Zero, () => DateTimeOffset.UtcNow);
-        // Items not sold on the market board are never sent to Universalis; until the item index is built every item counts as marketable.
-        ShoppingService = new ShoppingListService(WorldData, universalis, ItemInfo.IsMarketable);
-        OwnedItems = new OwnedItemsService(PluginInterface, Framework, GameInventory, GameGui, PlayerState, Condition, Log);
-        Lifestream = new LifestreamService(PluginInterface, Log);
-        CraftLists = new AllaganCraftListAdapter(PluginInterface, Log);
-        diagnosticDump = new DiagnosticDump(DataManager, PlayerState, Log, ChatGui, ArtisanLists, ItemInfo);
-
-        Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, RecipeData, WorldData, ShoppingService, sellingPrices,
-            new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, Log);
-        Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, Log);
-        WindowSystem.AddWindow(Browser);
-
-        // Other plugins can add an item to My shopping lists as a goal. A failure to register only loses the IPC, never the plugin.
+        var startedMs = Environment.TickCount64;
+        Log.Information(SessionLog.Started);
         try
         {
-            ipc = new LunaShoppingListIpc(PluginInterface, Configuration, RecipeData, list =>
+            Log.Information("LSL {Version} starting", typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "unknown");
+            LogOtherPlugins();
+
+            Log.Debug("Startup: loading settings");
+            Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+            Log.Debug("Startup: starting game data");
+            RecipeData = new LuminaRecipeData(DataManager, Log);
+            RecipeData.WarmUp();
+            ItemInfo = new LuminaItemInfo(DataManager, Log);
+            ItemInfo.WarmUp();
+            ItemSources = new LuminaItemSources(DataManager, Log);
+            ItemSources.WarmUp();
+            DropSources = HttpDropSources.Create(Log, PluginInterface.GetPluginConfigDirectory());
+            DropSources.WarmUp();
+            Log.Debug("Startup: starting services");
+            WorldData = new DalamudWorldData(PlayerState, DataManager);
+            ArtisanLists = new ArtisanListSource(PluginInterface, Log);
+            HttpGetter = new HttpClientGetter();
+            var universalis = new UniversalisClient(HttpGetter, TimeSpan.FromMinutes(10), () => DateTimeOffset.UtcNow);
+            // The selling-world price lookup has its own client with no cache, so choosing a world again is never answered from the 10-minute cache.
+            var sellingPrices = new UniversalisClient(HttpGetter, TimeSpan.Zero, () => DateTimeOffset.UtcNow);
+            // Items not sold on the market board are never sent to Universalis; until the item index is built every item counts as marketable.
+            ShoppingService = new ShoppingListService(WorldData, universalis, ItemInfo.IsMarketable);
+            OwnedItems = new OwnedItemsService(PluginInterface, Framework, GameInventory, GameGui, PlayerState, Condition, Log);
+            Lifestream = new LifestreamService(PluginInterface, Log);
+            CraftLists = new AllaganCraftListAdapter(PluginInterface, Log);
+            diagnosticDump = new DiagnosticDump(DataManager, PlayerState, Log, ChatGui, ArtisanLists, ItemInfo);
+
+            supportLog = new DiagnosticReportWriter(PluginInterface, DataManager, PlayerState, ClientState, Framework, Configuration, OwnedItems, logFile, Log);
+
+            Log.Debug("Startup: starting windows");
+            Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, RecipeData, WorldData, ShoppingService, sellingPrices,
+                new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, Log);
+            Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, supportLog, Log);
+            WindowSystem.AddWindow(Browser);
+
+            Log.Debug("Startup: registering IPC");
+            // Other plugins can add an item to My shopping lists as a goal. A failure to register only loses the IPC, never the plugin.
+            try
             {
-                Configuration.Save();
-                Windows.RefreshCustomList(list.Id);
-            }, Log);
+                ipc = new LunaShoppingListIpc(PluginInterface, Configuration, RecipeData, list =>
+                {
+                    Log.Information("Another plugin added a goal to shopping list {Id}", list.Id);
+                    Configuration.Save();
+                    Windows.RefreshCustomList(list.Id);
+                }, Log);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Registering the Luna Shopping List IPC failed");
+            }
+
+            Log.Debug("Startup: registering the command and UI callbacks");
+            CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
+            {
+                HelpMessage = "Opens Luna Shopping List. '/lsl dump' prints a diagnostic to chat and /xllog."
+            });
+
+            PluginInterface.UiBuilder.Draw += DrawUi;
+            PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
+            PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
+
+            Log.Information("LSL startup finished in {Ms} ms", Environment.TickCount64 - startedMs);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Registering the Luna Shopping List IPC failed");
+            Log.Error(ex, "LSL startup failed after {Ms} ms", Environment.TickCount64 - startedMs);
+            throw;
         }
-
-        CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
-        {
-            HelpMessage = "Opens Luna Shopping List. '/lsl dump' prints a diagnostic to chat and /xllog."
-        });
-
-        PluginInterface.UiBuilder.Draw += DrawUi;
-        PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
-        PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
     }
 
     public void Dispose()
     {
+        var startedMs = Environment.TickCount64;
+        failedSteps = 0;
+        Log.Information("LSL unloading");
         // Each step is independent: one that throws must not skip the ones after it (above all the final save).
         Step("remove UI callbacks", () =>
         {
@@ -106,6 +140,8 @@ public sealed class Plugin : IDalamudPlugin
             PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
             PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
         });
+        // Stops a support log still being made, while what it reads is still there.
+        Step("cancel support log", supportLog.Dispose);
         // Before any service or window is disposed, so no other plugin can change a list while the rest is torn down.
         Step("unregister IPC", () => ipc?.Dispose());
         // Stops a vendor index build still running and silences its log.
@@ -119,17 +155,61 @@ public sealed class Plugin : IDalamudPlugin
         Step("dispose owned items", OwnedItems.Dispose);
         Step("remove command", () => CommandManager.RemoveHandler(CommandName));
         Step("dispose HTTP getter", HttpGetter.Dispose);
+        // The last line of a session: a clean unload writes SessionLog.ClosedCleanly and nothing after it.
+        Log.Debug("Unload took {Ms} ms", Environment.TickCount64 - startedMs);
+        if (failedSteps == 0)
+            Log.Information(SessionLog.ClosedCleanly);
+        else
+            Log.Warning("LSL session closed with {Count} failed unload steps", failedSteps);
+        // Last, so everything logged while unloading is in the file.
+        logFile?.Dispose();
     }
 
-    private static void Step(string what, Action action)
+    // <config>/logs. A failure leaves the plugin logging only to Dalamud. A later write failure is told to Dalamud's log
+    // directly, never through the capturing wrapper, so it cannot recurse.
+    private static PluginLogFile? OpenLogFile()
     {
+        var raw = Log;
         try
         {
-            action();
+            return new PluginLogFile(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "logs"),
+                ex => raw.Warning(ex, "The plugin's own log file had a problem; some lines may be missing from it"));
         }
         catch (Exception ex)
         {
+            raw.Warning(ex, "The plugin's own log file could not be set up");
+            return null;
+        }
+    }
+
+    private void Step(string what, Action action)
+    {
+        Log.Debug("Unload step starting: {Step}", what);
+        try
+        {
+            action();
+            Log.Debug("Unload step done: {Step}", what);
+        }
+        catch (Exception ex)
+        {
+            failedSteps++;
             Log.Error(ex, "Unloading failed at step: {Step}", what);
+        }
+    }
+
+    // Which of the plugins LSL works with are there, so a report can tell what could have been involved.
+    private static void LogOtherPlugins()
+    {
+        try
+        {
+            var installed = PluginInterface.InstalledPlugins.Select(p => (p.InternalName, p.Version.ToString(), p.IsLoaded)).ToList();
+            Log.Information("Other plugins: Artisan {Artisan}; Allagan Tools {AllaganTools}; Lifestream {Lifestream}",
+                SessionLog.PluginState("Artisan", installed), SessionLog.PluginState("InventoryTools", installed),
+                SessionLog.PluginState("Lifestream", installed));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Reading the installed plugin list failed");
         }
     }
 
@@ -139,9 +219,16 @@ public sealed class Plugin : IDalamudPlugin
         {
             // The dump looks items up by name; refuse rather than build the name index on the game thread.
             if (ItemInfo.IsNameIndexReady)
+            {
+                Log.Information("/lsl dump starting");
                 diagnosticDump.Run();
+                Log.Information("/lsl dump done");
+            }
             else
+            {
+                Log.Information("/lsl dump refused: item names are still loading");
                 ChatGui.Print("Item names are still loading; try /lsl dump again in a moment.", "LSL");
+            }
         }
         else
             Browser.Toggle();

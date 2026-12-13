@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0.0 - 2026-12-12
+
+- The results now count down as you buy, and finished items and worlds are marked done. The world name tooltip no longer says Lifestream is missing when you have it.
+- You can change the colours, starting from six themes.
+- A new **Settings** tab holds the colours and makes a support log you can send me when something goes wrong.
+
 ## 1.2.1.0 - 2026-12-09
 
 - Retainer contents are now picked up faster, so quick withdrawals show up.

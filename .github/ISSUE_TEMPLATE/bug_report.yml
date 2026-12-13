@@ -6,9 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this. The lines from `/xllog` usually turn
-        "it broke" into something that can be chased down, so please paste
-        them if you can.
+        Thanks for reporting this. A support log usually turns "it broke" into
+        something that can be chased down, so please attach one if you can.
+        Type `/lsl`, open the **Settings** tab, press **Create support log**,
+        then use **Open folder** to find the file.
+
+        **Issues here are public.** Open the file and read it before you attach
+        it. The plugin replaces the character and retainer names it knows, but
+        it can miss some, such as other players' names, nicknames, or anything
+        you typed into a list name or the note box.
 
   - type: input
     id: plugin-version
@@ -55,10 +61,16 @@ body:
       required: true
 
   - type: textarea
+    id: support-log
+    attributes:
+      label: Support log file
+      description: Drag the `lsl-report-....txt` file into this box. Read it first and check for names, because anyone can see it once it is attached. The button is on the Settings tab from version 1.3.0.0.
+
+  - type: textarea
     id: xllog
     attributes:
-      label: Relevant lines from /xllog
-      description: Open `/xllog`, find the lines from around the time it went wrong (anything mentioning LunaShoppingList or an error) and paste them here.
+      label: Lines from /xllog (only if the plugin will not open)
+      description: If you cannot make a support log, open `/xllog`, find the lines from around the time it went wrong (anything mentioning LunaShoppingList or an error) and paste them here. Check them for names first.
       render: text
 
   - type: input

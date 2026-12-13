@@ -43,11 +43,16 @@ internal sealed class LifestreamService
     /// <summary>Asks Lifestream to go to <paramref name="worldName"/> and returns the line to show the user.</summary>
     public string GoTo(string worldName)
     {
+        log.Information("Asking Lifestream to go to {World}", worldName);
         try
         {
             if (isBusy.InvokeFunc())
+            {
+                log.Information("Lifestream is busy");
                 return LifestreamNote.Line(LifestreamOutcome.Busy, worldName);
+            }
             var queued = changeWorld.InvokeFunc(worldName);
+            log.Information("Lifestream answered: queued {Queued}", queued);
             return LifestreamNote.Line(queued ? LifestreamOutcome.Requested : LifestreamOutcome.Refused, worldName);
         }
         catch (Exception ex)

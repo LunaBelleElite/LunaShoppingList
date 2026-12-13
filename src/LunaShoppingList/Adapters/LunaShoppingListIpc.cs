@@ -25,6 +25,8 @@ internal sealed class LunaShoppingListIpc : IDisposable
     private readonly ICallGateProvider<string> getCustomLists;
     private readonly ICallGateProvider<string, uint, int, string> addGoalToNewList;
     private readonly ICallGateProvider<string, uint, int, string> addGoalToList;
+    // Other plugins may ask these two over and over, so each is logged at most once a minute.
+    private readonly LogThrottle reads = new(60_000);
 
     public LunaShoppingListIpc(IDalamudPluginInterface pi, Configuration config, LuminaRecipeData recipes, Action<CustomList> commit, IPluginLog log)
     {
@@ -42,10 +44,30 @@ internal sealed class LunaShoppingListIpc : IDisposable
         addGoalToNewList = pi.GetIpcProvider<string, uint, int, string>(AddGoalToNewListName);
         addGoalToList = pi.GetIpcProvider<string, uint, int, string>(AddGoalToListName);
 
-        apiVersion.RegisterFunc(api.ApiVersion);
-        getCustomLists.RegisterFunc(api.GetCustomLists);
-        addGoalToNewList.RegisterFunc(api.AddGoalToNewList);
-        addGoalToList.RegisterFunc(api.AddGoalToList);
+        apiVersion.RegisterFunc(() => Read(ApiVersionName, api.ApiVersion));
+        getCustomLists.RegisterFunc(() => Read(GetCustomListsName, api.GetCustomLists));
+        addGoalToNewList.RegisterFunc((name, item, quantity) => Add(AddGoalToNewListName, () => api.AddGoalToNewList(name, item, quantity)));
+        addGoalToList.RegisterFunc((id, item, quantity) => Add(AddGoalToListName, () => api.AddGoalToList(id, item, quantity)));
+    }
+
+    private T Read<T>(string call, Func<T> answer)
+    {
+        var logged = reads.Allow(call, Environment.TickCount64);
+        if (logged)
+            log.Debug("IPC call {Call} received", call);
+        var result = answer();
+        if (logged)
+            log.Debug("IPC call {Call} answered", call);
+        return result;
+    }
+
+    private string Add(string call, Func<string> answer)
+    {
+        var startedMs = Environment.TickCount64;
+        log.Information("IPC call {Call} received", call);
+        var result = answer();
+        log.Information("IPC call {Call} answered in {Ms} ms", call, Environment.TickCount64 - startedMs);
+        return result;
     }
 
     public void Dispose()

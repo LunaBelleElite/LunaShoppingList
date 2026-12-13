@@ -29,9 +29,10 @@ once.
 
 ## Pick a list
 
-Type `/lsl` to open the list browser. It has four tabs. A list you pick opens in
-its own window, and Find prices there opens a results window. You can have
-several of each open at once. Above the tabs sit **Untick crafted items when a
+Type `/lsl` to open the list browser. It has five tabs, and the last one,
+Settings, holds the colours and the support log. A list you pick opens in its own window, and
+Find prices there opens a results window. You can have several of each open at
+once. Above the tabs sit **Untick crafted items when a
 list opens** and **Ignore listings older than (hours)**, and both apply to every
 list. Tick the first and lists open with every craftable ingredient unticked, so
 you only buy raw materials.
@@ -107,7 +108,7 @@ The list window shows every ingredient with a **Buy** box.
   ticked.
 - **Buy only what I lack**, next to Find prices, is off until you tick it. Once
   it's ticked, Find prices only looks up what's left after your bags, saddlebag
-  and retainers. The results show `need 10 (you hold 40 of 50)`, and a dim note
+  and retainers. The results count what you already hold, and a dim note
   lists items you already have enough of.
 - **Ignore listings older than (hours)**, above the list browser's tabs, skips
   old listings. It starts at 24, and 0 turns it off. The results say how many
@@ -166,6 +167,25 @@ The columns:
 - Press Find prices again to refresh. Quantities you typed are reset, and the
   budget stays.
 
+## It counts down while you buy
+
+Leave the results window open as you go. An item you bought part of reads like
+`have 180 of 300, 120 to go`, or `got` in place of `have` when Buy only what I
+lack is off. Once you have enough it's marked done and stays done, and a world is
+done when everything you were buying there has arrived. The worlds and stacks
+don't move around under you. If it can't tell which world something came from,
+it ticks them off in route order. Saddlebag and retainer counts only change when
+you open them. Press Find prices again and the count starts over.
+
+A very quick retainer withdrawal, such as Artisan's, can be counted as a
+purchase and leave an item marked done.
+
+## Pick your own colours
+
+Open **Appearance** on the Settings tab. There are six themes to start from, Dark
+ledger being the one you get first, and you can change any colour. Changes show
+at once. **Copy theme as text** and **Paste theme** let you share one.
+
 ## What it won't do
 
 What you own only comes off the bill if you tick Buy only what I lack. Without
@@ -221,9 +241,14 @@ sells at its price, which a slow market won't do.
 
 [Open an issue](https://github.com/LunaBelleElite/LunaShoppingList/issues) and
 tell me what happened. I can't promise a fix by tomorrow, but I read every one.
-The form asks for your plugin and Dalamud versions and what you did. If you can,
-paste the lines from `/xllog` around the time it went wrong. That's usually what
-turns "it broke" into something I can chase down.
+
+Please send a support log with it. Type `/lsl`, open the **Settings** tab, say
+what went wrong in the box and press **Create support log**. You get a text file
+with your versions, settings, lists, owned counts and the plugin's recent log.
+Nothing is sent for you. Character and retainer names the plugin knows, your
+computer user name and folder paths are replaced, but it can miss names, so read
+it before you share it. That file is usually what turns "it broke" into something
+I can chase down.
 
 Would rather talk it through? Come find me on the
 [LunaPrograms Discord](https://discord.gg/64Gg9qdgsT). The FF14 Plugins section

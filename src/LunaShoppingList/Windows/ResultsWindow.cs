@@ -3,8 +3,10 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
+using Dalamud.Plugin.Services;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
+using LunaShoppingList.Windows.Theme;
 
 namespace LunaShoppingList.Windows;
 
@@ -14,15 +16,17 @@ public sealed class ResultsWindow : Window, IDisposable
     /// <summary>A listing last reviewed longer ago than this is marked stale.</summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
 
-    private const string Footnote = "Prices are from Universalis, exclude market tax, and may be out of date. A click on a world name asks Lifestream to go there. Listings are bought whole, so the plan can buy more than you need.";
+    private const string Footnote = "Prices are from Universalis, exclude market tax, and may be out of date. A click on a world name asks Lifestream to go there. Listings are bought whole, so the plan can buy more than you need. Progress counts your bags, crystals, saddlebag and retainers. Saddlebag and retainer counts are from your last visit to each.";
     private const int StackSizesShown = 4;
     private const string SurplusTip = "Listings are bought whole, so you end up with some extra.";
     private const string EstimateTip = "This world has too many listings to solve exactly, so the stacks chosen may not be the cheapest.";
     private const int TopWorlds = 8;
     private const string ReplacesTypedText = "Applies the cheapest plan. Quantities you typed are replaced.";
     private const string OptionReplacesTypedText = "Applies this plan. Quantities you typed are replaced.";
-    private static readonly Vector4 Red = new(1f, 0.35f, 0.35f, 1f);
-    private static readonly Vector4 Amber = new(1f, 0.75f, 0.2f, 1f);
+    private readonly LslStyle theme = new();
+
+    private Vector4 Red => LslStyle.ToVector(theme.Palette.Loss);
+    private Vector4 Amber => LslStyle.ToVector(theme.Palette.Warning);
 
     /// <summary>The display numbers of one world's offer, computed once per book.</summary>
     private readonly record struct Row(string Units, string Price, string Cost, bool Partial, bool Stale, int UnitsN, int PriceN, long CostN, DateTimeOffset Reviewed, int CoverUnits);
@@ -125,16 +129,39 @@ public sealed class ResultsWindow : Window, IDisposable
     private bool showItems = true;
     // The last Lifestream result line, shown once near the Route title. Cleared when a new build replaces the results.
     private string lifestreamNote = string.Empty;
+    // Set before the first frame is drawn, so that one frame is bracketed by log lines and no other.
+    private bool drawn;
+    private readonly IPluginLog log;
     private bool lifestreamAvailable;
-    private long lifestreamCheckedMs = long.MinValue;
+    private long? lifestreamCheckedMs; // null until the first check: subtracting from long.MinValue overflows
+
+    // Live progress: one tracker per build (a new build makes a new one). Update() observes every recorded item four times a second,
+    // whether or not it is on screen, from the owned snapshot only; Draw reads what the last observation returned. The route's
+    // progress is worked out again after each observation and whenever the route itself changes.
+    private const long ObserveEveryMs = 250;
+    // Shared by every results window, so a failure that repeats on every observation writes one line a minute.
+    private static readonly LogThrottle LiveFailures = new(60_000);
+    private LiveProgress progress = new(false, []);
+    private IReadOnlyList<uint> recorded = [];
+    private readonly Dictionary<uint, ItemProgress> itemProgress = new();
+    private readonly Dictionary<uint, bool> worldDone = new();
+    private readonly Dictionary<(uint World, uint Item), LineProgress> lineProgress = new();
+    private RouteSummary? progressSummary;
+    private bool progressStale = true;
+    private long? lastObserveMs;
+    // Items and worlds already logged as done for this build, so each is logged once.
+    private readonly HashSet<uint> loggedDoneItems = new();
+    private readonly HashSet<uint> loggedDoneWorlds = new();
+    private Vector4 DoneColour => LslStyle.ToVector(theme.Palette.Gain);
 
     /// <summary>
     /// Creates the window. <paramref name="key"/> is the list's key (also used for the window id), <paramref name="onClosed"/> is called
     /// with it when the user closes the window.
     /// </summary>
-    internal ResultsWindow(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, IUniversalisClient priceClient, Func<uint, bool> isMarketable, Action<string> onClosed)
+    internal ResultsWindow(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, IUniversalisClient priceClient, Func<uint, bool> isMarketable, Action<string> onClosed, IPluginLog log)
         : base(title + "###lsl-results-" + key)
     {
+        this.log = log;
         this.key = key;
         this.items = items;
         this.owned = owned;
@@ -176,10 +203,16 @@ public sealed class ResultsWindow : Window, IDisposable
         Dictionary<uint, Row[]> Rows,
         Dictionary<uint, bool> OpenItems,
         HashSet<uint> Present,
-        BuildContext Context);
+        BuildContext Context,
+        LiveProgress Progress,
+        IReadOnlyList<uint> Recorded);
 
     private Computed Compute(OfferBook b, IReadOnlyList<PlanOption> options, BuildContext context)
     {
+        // A new tracker per build: pressing Find prices again starts the count over. An item with no reading at build is not recorded.
+        var records = LiveProgressView.Records(b.Items.Select(i => (i.ItemId, i.Needed)), context.Held, context.AtBuild);
+        var live = new LiveProgress(context.OnlyWhatILack, records);
+        var recordedIds = records.Select(r => r.ItemId).ToList();
         var s = new AllocationState(b);
         PlanOption? pick = null;
         if (options.Count > 0)
@@ -192,7 +225,7 @@ public sealed class ResultsWindow : Window, IDisposable
             s.Apply(Suggester.Suggest(b, SuggestionMode.Cheapest));
         }
         var (map, open, present) = PrecomputeRows(b);
-        return new Computed(b, options, pick, s, map, open, present, context);
+        return new Computed(b, options, pick, s, map, open, present, context, live, recordedIds);
     }
 
     private void Commit(Computed c)
@@ -223,6 +256,18 @@ public sealed class ResultsWindow : Window, IDisposable
         pinnedRows.Clear();
         summary = null;
         dirty = true;
+        progress = c.Progress;
+        recorded = c.Recorded;
+        itemProgress.Clear();
+        worldDone.Clear();
+        lineProgress.Clear();
+        progressSummary = null;
+        progressStale = true;
+        lastObserveMs = null;
+        loggedDoneItems.Clear();
+        loggedDoneWorlds.Clear();
+        log.Information("Results {Key}: live progress recorded for {Recorded} of {Items} items, buy only what I lack {OnlyWhatILack}",
+            key, recorded.Count, book.Items.Count, c.Context.OnlyWhatILack);
     }
 
     private (Dictionary<uint, Row[]> Rows, Dictionary<uint, bool> NewOpen, HashSet<uint> Present) PrecomputeRows(OfferBook b)
@@ -320,16 +365,23 @@ public sealed class ResultsWindow : Window, IDisposable
         }
 
         var token = source.Token;
+        var startedMs = Environment.TickCount64;
+        log.Debug("Results {Key}: asking for the data centers", key);
         _ = Task.Run(async () =>
         {
             IReadOnlyList<UniversalisDataCenter>? result = null;
             try
             {
                 result = await priceClient.GetDataCentersAsync(token).ConfigureAwait(false);
+                log.Debug("Results {Key}: got {Count} data centers in {Ms} ms", key, result?.Count ?? 0, Environment.TickCount64 - startedMs);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // cancelled or failed: the box keeps the unfiltered list
+                if (token.IsCancellationRequested)
+                    log.Debug("Results {Key}: the data center lookup was cancelled", key);
+                else
+                    log.Warning(ex, "Results {Key}: the data center lookup failed after {Ms} ms", key, Environment.TickCount64 - startedMs);
             }
             lock (profitGate)
             {
@@ -392,20 +444,25 @@ public sealed class ResultsWindow : Window, IDisposable
         var finals = sellableFinals;
         var worldName = sellingWorld.Name;
         var token = source.Token;
+        var startedMs = Environment.TickCount64;
+        log.Debug("Results {Key}: asking for selling prices of {Count} finished items", key, finals.Count);
         _ = Task.Run(async () =>
         {
             (int, IReadOnlyList<ItemListings>?)? outcome;
             try
             {
                 outcome = (gen, await SellingPrices.FetchAsync(priceClient, finals, isMarketable, worldName, token).ConfigureAwait(false));
+                log.Debug("Results {Key}: got selling prices in {Ms} ms", key, Environment.TickCount64 - startedMs);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 outcome = null; // superseded or closed: nobody is waiting for it
+                log.Debug("Results {Key}: the selling price lookup was cancelled", key);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 outcome = (gen, null); // the window shows "Couldn't get prices" with a Retry button
+                log.Warning(ex, "Results {Key}: the selling price lookup failed after {Ms} ms", key, Environment.TickCount64 - startedMs);
             }
             lock (profitGate)
             {
@@ -562,8 +619,102 @@ public sealed class ResultsWindow : Window, IDisposable
     }
 
     /// <inheritdoc />
+    public override void Update()
+    {
+        // Runs every frame the window is open, collapsed or not, and with the item list hidden. A count only settles when it is
+        // seen again after LiveProgress.SettleTime, so every recorded item is observed on this timer, never from Draw.
+        var now = Environment.TickCount64;
+        if (lastObserveMs is long last && now - last < ObserveEveryMs)
+            return;
+        lastObserveMs = now;
+        ObserveAll();
+        RefreshRouteProgress();
+    }
+
+    /// <summary>Observes every recorded item from the owned snapshot (no native reads) and logs each item once when it becomes done.</summary>
+    private void ObserveAll()
+    {
+        uint? world = null;
+        try
+        {
+            world = worlds.CurrentWorld?.Id;
+        }
+        catch (Exception ex)
+        {
+            if (LiveFailures.Allow("world", Environment.TickCount64))
+                log.Warning(ex, "Results {Key}: reading the current world for live progress failed", key);
+        }
+        var at = DateTimeOffset.UtcNow;
+        foreach (var id in recorded)
+        {
+            try
+            {
+                var seen = progress.Observe(id, owned.Reading(id), world, at);
+                if (seen is null)
+                {
+                    itemProgress.Remove(id);
+                    continue;
+                }
+                itemProgress[id] = seen;
+                if (seen.Done && loggedDoneItems.Add(id))
+                    log.Information("Results {Key}: item {ItemId} is done, {Have} of {Total}", key, id, seen.Have, seen.Total);
+            }
+            catch (Exception ex)
+            {
+                if (LiveFailures.Allow("observe", Environment.TickCount64))
+                    log.Error(ex, "Results {Key}: live progress for item {ItemId} failed", key, id);
+            }
+        }
+        progressStale = true;
+    }
+
+    /// <summary>
+    /// Works out what is done on the route shown, after an observation or when the route changed (a typed quantity, a plan option).
+    /// Cheap when neither happened, so Draw calls it too. Logs each world once when it becomes done. Never throws.
+    /// </summary>
+    private void RefreshRouteProgress()
+    {
+        try
+        {
+            var s = CurrentSummary();
+            if (!progressStale && ReferenceEquals(s, progressSummary))
+                return;
+            progressStale = false;
+            progressSummary = s;
+            worldDone.Clear();
+            lineProgress.Clear();
+            var route = progress.Route(s);
+            foreach (var w in s.Worlds)
+            {
+                if (!route.TryGetValue(w.WorldId, out var wp))
+                    continue;
+                var done = wp.Done && w.Lines.Count > 0;
+                worldDone[w.WorldId] = done;
+                foreach (var line in wp.Lines)
+                    lineProgress.TryAdd((w.WorldId, line.ItemId), line);
+                if (done && loggedDoneWorlds.Add(w.WorldId))
+                    log.Information("Results {Key}: world {World} is done", key, w.WorldName);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (LiveFailures.Allow("route", Environment.TickCount64))
+                log.Error(ex, "Results {Key}: live progress for the route failed", key);
+        }
+    }
+
+    // The theme is pushed around the whole window, title bar included.
+    public override void PreDraw() => theme.Push(config.Theme, log);
+
+    public override void PostDraw() => theme.Pop();
+
+    /// <inheritdoc />
     public override void Draw()
     {
+        var first = !drawn;
+        drawn = true;
+        if (first)
+            log.Debug("Drawing results window {Key} for the first time", key);
         DrawHeader();
         ImGui.Separator();
 
@@ -595,6 +746,8 @@ public sealed class ResultsWindow : Window, IDisposable
         {
             ImGui.EndChild();
         }
+        if (first)
+            log.Debug("Drew results window {Key}", key);
     }
 
     private void DrawHeader()
@@ -709,7 +862,7 @@ public sealed class ResultsWindow : Window, IDisposable
         ProfitLine("Profit before selling tax", profit.ProfitBeforeTax!.Value);
     }
 
-    private static void ProfitLine(string label, long gil)
+    private void ProfitLine(string label, long gil)
     {
         var text = $"{label}: {gil:N0} gil.";
         if (gil < 0)
@@ -801,7 +954,7 @@ public sealed class ResultsWindow : Window, IDisposable
         ImGui.TextDisabled("Your own quantity changes below still override the plan.");
     }
 
-    private static void DrawGreenBox(string text)
+    private void DrawGreenBox(string text)
     {
         const float Pad = 6f;
         var pos = ImGui.GetCursorScreenPos();
@@ -810,8 +963,8 @@ public sealed class ResultsWindow : Window, IDisposable
         var textH = ImGui.CalcTextSize(text, false, width - Pad * 2).Y;
         var size = new Vector2(width, textH + Pad * 2);
         var dl = ImGui.GetWindowDrawList();
-        dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(new Vector4(0.2f, 0.6f, 0.3f, 0.28f)), 4f);
-        dl.AddRect(pos, pos + size, ImGui.GetColorU32(new Vector4(0.3f, 0.75f, 0.4f, 0.9f)), 4f, ImDrawFlags.None, 1f);
+        dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(theme.Palette.GoodBoxFill), 4f);
+        dl.AddRect(pos, pos + size, ImGui.GetColorU32(theme.Palette.GoodBoxBorder), 4f, ImDrawFlags.None, 1f);
         ImGui.SetCursorPos(new Vector2(local.X + Pad, local.Y + Pad));
         ImGui.PushTextWrapPos(local.X + width - Pad);
         try
@@ -835,12 +988,12 @@ public sealed class ResultsWindow : Window, IDisposable
         const float Pad = 8f;
         var leftW = ImGui.CalcTextSize("000 worlds").X;
         var rightW = ImGui.CalcTextSize("+99,999,999 gil").X;
-        var accent = ImGui.GetColorU32(ImGuiCol.ButtonActive);
+        var accent = ImGui.GetColorU32(theme.Palette.Accent);
         var selectedBg = ImGui.GetColorU32(ImGuiCol.Header);
         var hoverBg = ImGui.GetColorU32(ImGuiCol.HeaderHovered, 0.5f);
         var textStrong = ImGui.GetColorU32(ImGuiCol.Text);
         var textNormal = ImGui.GetColorU32(ImGuiCol.Text, 0.8f);
-        var track = ImGui.GetColorU32(new Vector4(0.5f, 0.5f, 0.5f, 0.35f));
+        var track = ImGui.GetColorU32(theme.Palette.BarTrack);
         var fill = ImGui.GetColorU32(ImGuiCol.PlotHistogram);
         try
         {
@@ -940,6 +1093,7 @@ public sealed class ResultsWindow : Window, IDisposable
 
     private void DrawItems()
     {
+        RefreshRouteProgress();
         foreach (var item in ItemsInRouteOrder())
         {
             ImGui.PushID((int)item.ItemId);
@@ -1018,25 +1172,27 @@ public sealed class ResultsWindow : Window, IDisposable
     {
         var allocated = state.Allocated(item.ItemId);
         var unmet = state.Unmet(item.ItemId);
-        // "have" is live: what is on you now (bags, crystals, saddlebag), so it moves up as things are bought. "plan buys" is what
-        // the current plan would purchase, which is not a purchase until it shows up as "have".
-        var have = ListWindow.OnYouTotal(owned.Summarize(item.ItemId));
-        var haveText = have is long h ? h.ToString("N0") : "-";
-        var plan = unmet > 0
-            ? $" - plan buys {allocated:N0}, short by {unmet:N0}"
-            : state.Surplus(item.ItemId) > 0
-                ? $" - plan buys {allocated:N0}, surplus {state.Surplus(item.ItemId):N0}"
-                : $" - plan buys {allocated:N0}";
-        // An item that was reduced by what the player holds says so, and leaves out the live "have" figure: that figure counts the
-        // same units that were already taken off the need, so "have 40 of 10" would only confuse.
-        string title;
-        if (context.Held.TryGetValue(item.ItemId, out var held) && held > 0)
-            title = $"{Name(item.ItemId)} - need {item.Needed:N0} (you hold {held:N0} of {(long)item.Needed + held:N0}){plan}";
-        else
-            title = $"{Name(item.ItemId)} - need {item.Needed:N0} - have {haveText} of {item.Needed:N0}{plan}";
+        // The live count comes from the last observation (Update, every 250 ms), never from a read here. "plan buys" is what
+        // the current plan would purchase; it is not reduced as things are bought.
+        var listQuantity = (int)Math.Min((long)item.Needed + context.Held.GetValueOrDefault(item.ItemId), int.MaxValue);
+        var live = itemProgress.GetValueOrDefault(item.ItemId);
+        var title = LiveProgressView.ItemTitle(Name(item.ItemId), context.OnlyWhatILack, live, listQuantity, allocated, unmet, state.Surplus(item.ItemId));
 
+        // A done item is drawn dimmed and stays where it is. The ### id keeps the open state while the text changes.
+        var done = live is { Done: true };
         ImGui.SetNextItemOpen(openItems.TryGetValue(item.ItemId, out var wasOpen) && wasOpen);
-        var open = ImGui.CollapsingHeader($"{title}###item{item.ItemId}");
+        if (done)
+            ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
+        bool open;
+        try
+        {
+            open = ImGui.CollapsingHeader($"{title}###item{item.ItemId}");
+        }
+        finally
+        {
+            if (done)
+                ImGui.PopStyleColor();
+        }
         openItems[item.ItemId] = open;
         if (!open)
             return;
@@ -1097,7 +1253,8 @@ public sealed class ResultsWindow : Window, IDisposable
             for (var c = 0; c < 6; c++)
             {
                 ImGui.TableSetColumnIndex(c);
-                ImGui.TableHeader(ImGui.TableGetColumnName(c));
+                using (theme.HeaderRow())
+                    ImGui.TableHeader(ImGui.TableGetColumnName(c));
                 if (c == 4 && ImGui.IsItemHovered())
                     ImGui.SetTooltip("Marked stale when the oldest listing used is over 24 hours old.");
             }
@@ -1123,7 +1280,10 @@ public sealed class ResultsWindow : Window, IDisposable
                     if (DrawWorldLink(w.WorldName, "go"))
                         lifestreamNote = lifestream.GoTo(w.WorldName);
                     if (qty > 0)
+                    {
                         DrawStackText(state.StackSizes(item.ItemId, w.WorldId), qty);
+                        DrawLineNote(lineProgress.GetValueOrDefault((w.WorldId, item.ItemId)), qty);
+                    }
                     ImGui.TableNextColumn();
                     ImGui.TextUnformatted(r.Units);
                     ImGui.TableNextColumn();
@@ -1243,6 +1403,18 @@ public sealed class ResultsWindow : Window, IDisposable
         }
     }
 
+    /// <summary>Draws a line's live progress under it: "done" in the theme's gain colour, "got X of Y" dim, nothing before anything arrived.</summary>
+    private void DrawLineNote(LineProgress? line, int quantity)
+    {
+        var note = LiveProgressView.LineNote(line, quantity);
+        if (note == null)
+            return;
+        if (line is { Done: true })
+            ImGui.TextColored(DoneColour, note);
+        else
+            ImGui.TextDisabled(note);
+    }
+
     private static string RoutePriceText(RouteLine l)
         => l.MinUnitPrice == l.MaxUnitPrice ? l.MinUnitPrice.ToString("N0") : $"{l.MinUnitPrice:N0}-{l.MaxUnitPrice:N0}";
 
@@ -1264,20 +1436,28 @@ public sealed class ResultsWindow : Window, IDisposable
     /// </summary>
     private bool DrawWorldLink(string world, string idPrefix)
     {
-        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0f, 0f, 0f, 0f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(1f, 1f, 1f, 0.08f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(1f, 1f, 1f, 0.16f));
-        ImGui.PushStyleColor(ImGuiCol.Text, LinkBlue);
+        var p = theme.Palette;
+        ImGui.PushStyleColor(ImGuiCol.Button, 0u);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, p.LinkHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, p.LinkActive);
+        ImGui.PushStyleColor(ImGuiCol.Text, p.Link);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(0f, 0f));
-        var clicked = ImGui.SmallButton($"{world}##{idPrefix}go");
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor(4);
+        bool clicked;
+        try
+        {
+            clicked = ImGui.SmallButton($"{world}##{idPrefix}go");
+        }
+        finally
+        {
+            ImGui.PopStyleVar();
+            ImGui.PopStyleColor(4);
+        }
         if (ImGui.IsItemHovered())
         {
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
             // The plugin list is read at most every few seconds, never every frame.
             var now = Environment.TickCount64;
-            if (now - lifestreamCheckedMs > 5000)
+            if (lifestreamCheckedMs is not long checkedAt || now - checkedAt > 5000)
             {
                 lifestreamAvailable = lifestream.IsAvailable();
                 lifestreamCheckedMs = now;
@@ -1289,11 +1469,10 @@ public sealed class ResultsWindow : Window, IDisposable
         return clicked;
     }
 
-    private static readonly Vector4 LinkBlue = new(0.45f, 0.7f, 1f, 1f);
-
     private void DrawRoute()
     {
         var s = CurrentSummary();
+        RefreshRouteProgress();
         ImGui.TextUnformatted("Route");
         if (lifestreamNote.Length > 0)
         {
@@ -1341,7 +1520,13 @@ public sealed class ResultsWindow : Window, IDisposable
             if (DrawWorldLink(w.WorldName, "route"))
                 lifestreamNote = lifestream.GoTo(w.WorldName);
             ImGui.SameLine(0, 0);
-            ImGui.TextUnformatted($" - {Plural.Of(w.Lines.Count, "item")} - {w.Total:N0} gil");
+            // A done world stays where it is, its words dimmed with "done" added.
+            var worldIsDone = worldDone.GetValueOrDefault(w.WorldId);
+            var suffix = LiveProgressView.WorldSuffix(worldIsDone, w.Lines.Count, w.Total);
+            if (worldIsDone)
+                ImGui.TextDisabled(suffix);
+            else
+                ImGui.TextUnformatted(suffix);
             if (!open)
                 return;
             // The columns can be dragged by their borders. They start as wide as their longest text, and a resizable table keeps
@@ -1359,7 +1544,8 @@ public sealed class ResultsWindow : Window, IDisposable
                 ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed, qtyWidth);
                 ImGui.TableSetupColumn("Price", ImGuiTableColumnFlags.WidthFixed, priceWidth);
                 ImGui.TableSetupColumn("Cost", ImGuiTableColumnFlags.WidthFixed, costWidth);
-                ImGui.TableHeadersRow();
+                using (theme.HeaderRow())
+                    ImGui.TableHeadersRow();
                 var order = RouteDisplayOrder(s, w);
                 for (var k = 0; k < w.Lines.Count; k++)
                 {
@@ -1367,8 +1553,22 @@ public sealed class ResultsWindow : Window, IDisposable
                     ImGui.TableNextRow();
                     ImGui.TableNextColumn();
                     var itemName = Name(l.ItemId);
-                    // Clicking the name copies it, so it can be pasted into the market board search.
-                    if (ImGui.Selectable($"{itemName}##copy{w.WorldId}_{l.ItemId}"))
+                    var line = lineProgress.GetValueOrDefault((w.WorldId, l.ItemId));
+                    var lineDone = line is { Done: true };
+                    // Clicking the name copies it, so it can be pasted into the market board search. A done line's name is dimmed.
+                    if (lineDone)
+                        ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
+                    bool copy;
+                    try
+                    {
+                        copy = ImGui.Selectable($"{itemName}##copy{w.WorldId}_{l.ItemId}");
+                    }
+                    finally
+                    {
+                        if (lineDone)
+                            ImGui.PopStyleColor();
+                    }
+                    if (copy)
                         ImGui.SetClipboardText(itemName);
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip("Click to copy the item name");
@@ -1381,6 +1581,7 @@ public sealed class ResultsWindow : Window, IDisposable
                         if (ImGui.IsItemHovered())
                             ImGui.SetTooltip(EstimateTip);
                     }
+                    DrawLineNote(line, l.Quantity);
                     ImGui.TableNextColumn();
                     ImGui.TextUnformatted(l.Quantity.ToString("N0"));
                     ImGui.TableNextColumn();

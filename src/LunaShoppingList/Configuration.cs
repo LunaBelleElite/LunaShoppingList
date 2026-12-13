@@ -1,6 +1,8 @@
 using System.Runtime.Serialization;
 using Dalamud.Configuration;
 using LunaShoppingList.Core;
+using LunaShoppingList.Core.Theme;
+using Newtonsoft.Json.Serialization;
 
 namespace LunaShoppingList;
 
@@ -46,6 +48,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>When true, the profit line prices the finished items as high quality where they can be. A settings file without the member loads as true.</summary>
     public bool ProfitHq { get; set; } = true;
 
+    /// <summary>The window colours: a preset plus the player's own. A settings file without the member loads as the default preset.</summary>
+    public ThemeSettings Theme { get; set; } = new();
+
     public TravelScopeKind LastScope { get; set; } = TravelScopeKind.CrossWorld;
 
     /// <summary>Last chosen Artisan list id, or null if none.</summary>
@@ -80,6 +85,15 @@ public sealed class Configuration : IPluginConfiguration
         DropNullSets(ExcludedItemsByList);
         DropNullSets(IncludedItemsByList);
         MaxListingAgeHours = Math.Clamp(MaxListingAgeHours, 0, MaxListingAgeHoursLimit);
+        Theme = ThemeResolver.Repair(Theme, out _);
+    }
+
+    // A theme in a shape the theme type cannot take in at all (a list, say) costs the theme, never the whole settings file.
+    [OnError]
+    internal void OnLoadError(StreamingContext context, ErrorContext error)
+    {
+        if (error.Path == nameof(Theme) || error.Path.StartsWith(nameof(Theme) + ".", StringComparison.Ordinal))
+            error.Handled = true;
     }
 
     // A null inner set would reach session.LoadFromList and throw; an absent entry means the same as an empty one.
@@ -89,7 +103,13 @@ public sealed class Configuration : IPluginConfiguration
             map.Remove(id);
     }
 
-    public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
+    public void Save()
+    {
+        var startedMs = Environment.TickCount64;
+        Plugin.Log.Debug("Saving settings");
+        Plugin.PluginInterface.SavePluginConfig(this);
+        Plugin.Log.Debug("Saved settings in {Ms} ms", Environment.TickCount64 - startedMs);
+    }
 
     /// <summary>
     /// Drops saved exclusions for lists Artisan no longer has, and saves if anything was dropped.

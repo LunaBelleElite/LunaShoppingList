@@ -11,6 +11,15 @@ internal sealed record BuildContext(IReadOnlyDictionary<uint, int> Held, IReadOn
     /// <summary>The finished items the list crafts, for the profit line; empty when the list has none (pasted lists), which hides the line.</summary>
     public IReadOnlyList<Requirement> Finals { get; init; } = [];
 
+    /// <summary>
+    /// "Buy only what I lack" as it was when the build started. Recorded because <see cref="Held"/> is empty both when the box was
+    /// off and when it was on but nothing was held.
+    /// </summary>
+    public bool OnlyWhatILack { get; init; }
+
+    /// <summary>The owned counts of every ticked item when the build started, for live progress. Empty gives no progress.</summary>
+    public IReadOnlyDictionary<uint, OwnedReading> AtBuild { get; init; } = new Dictionary<uint, OwnedReading>();
+
     /// <summary>Nothing subtracted and no age limit.</summary>
     public static readonly BuildContext None = new(new Dictionary<uint, int>(), [], 0);
 }

@@ -66,6 +66,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         var key = "artisan-" + id;
         if (listWindows.TryGetValue(key, out var existing))
         {
+            log.Information("List window {Key} is already open; bringing it to the front", key);
             existing.IsOpen = true;
             existing.BringToFront();
             return;
@@ -81,6 +82,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         var key = CustomKey(id);
         if (listWindows.TryGetValue(key, out var existing))
         {
+            log.Information("List window {Key} is already open; bringing it to the front", key);
             existing.IsOpen = true;
             existing.BringToFront();
             return;
@@ -142,27 +144,36 @@ internal sealed class WindowManager : IWindowHost, IDisposable
 
     private void AddList(string key, string title, int? artisanListId, IReadOnlyList<Requirement>? requirements, string? customListId, IReadOnlyList<Requirement>? finals = null)
     {
+        var source = artisanListId != null ? "Artisan" : customListId != null ? "My shopping lists" : finals != null ? "Allagan Tools" : "pasted text";
+        var startedMs = Environment.TickCount64;
+        log.Information("Opening list window {Key} from {Source}", key, source);
         var session = new ShoppingSession(calc, items);
         var window = new ListWindow(key, title, artisanListId, requirements, customListId, finals, config, session, artisan, items, recipes, recipeData, worlds, service, owned, sources, drops, this, log);
         listWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
+        log.Information("Opened list window {Key} from {Source}: {Count} ingredients in {Ms} ms", key, source, window.IngredientCount, Environment.TickCount64 - startedMs);
     }
 
     /// <inheritdoc />
     public void ShowResults(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context)
     {
+        var startedMs = Environment.TickCount64;
         if (resultsWindows.TryGetValue(key, out var existing))
         {
+            log.Information("Updating results window {Key}: {Count} items", key, book.Items.Count);
             existing.Update(book, options, context);
             existing.IsOpen = true;
             existing.BringToFront();
+            log.Information("Updated results window {Key} in {Ms} ms", key, Environment.TickCount64 - startedMs);
             return;
         }
-        var window = new ResultsWindow(key, title + ResultsTitleSuffix, book, options, context, items, owned, lifestream, DataCenterOf, worlds, config, sellingPrices, service.IsMarketable, OnResultsClosed);
+        log.Information("Opening results window {Key}: {Count} items", key, book.Items.Count);
+        var window = new ResultsWindow(key, title + ResultsTitleSuffix, book, options, context, items, owned, lifestream, DataCenterOf, worlds, config, sellingPrices, service.IsMarketable, OnResultsClosed, log);
         resultsWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
+        log.Information("Opened results window {Key} in {Ms} ms", key, Environment.TickCount64 - startedMs);
     }
 
     // World id to data center name, built from the game's world list on first use (UI thread) and kept once it has entries.
@@ -190,14 +201,18 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private void OnResultsClosed(string key)
     {
         if (!resultsWindows.Remove(key, out var window)) return;
+        log.Information("Closing results window {Key}", key);
         window.Dispose();
         pending.Enqueue(() => WindowSystem.RemoveWindow(window));
+        log.Information("Closed results window {Key}", key);
     }
 
     /// <inheritdoc />
     public void CloseList(string key)
     {
         if (!listWindows.Remove(key, out var list)) return;
+        var startedMs = Environment.TickCount64;
+        log.Information("Closing list window {Key}: {Count} ingredients", key, list.IngredientCount);
 
         // Cancelling touches no window state, so it happens now and never waits; only the window system change is queued.
         // The results window stays open until the user closes it; building the same list again updates it.
@@ -211,6 +226,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         if (list.RunningBuilds.Length > 0)
             closingWindows.Add(list);
         pending.Enqueue(() => WindowSystem.RemoveWindow(list));
+        log.Information("Closed list window {Key} in {Ms} ms", key, Environment.TickCount64 - startedMs);
     }
 
     /// <summary>Applies queued window changes. Call at the start of every frame, before the window system draws.</summary>
@@ -245,6 +261,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
             DisposeQuietly(w);
 
         var running = all.SelectMany(w => w.RunningBuilds).ToArray();
+        log.Debug("Disposing {Lists} list windows and {Results} results windows; waiting for {Builds} builds", all.Count, resultsWindows.Count, running.Length);
         try
         {
             Task.WaitAll(running, TimeSpan.FromSeconds(1));

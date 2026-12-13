@@ -1,9 +1,11 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
+using LunaShoppingList.Windows.Theme;
 
 namespace LunaShoppingList.Windows;
 
@@ -63,6 +65,16 @@ public sealed class ListBrowserWindow : Window
     private readonly WindowManager manager;
     private readonly IPluginLog log;
     private readonly ICraftListSource craftLists;
+    private readonly DiagnosticReportWriter supportLog;
+    private readonly LslStyle theme = new();
+    private readonly ThemeEditor themeEditor;
+    // A draw error repeats every frame; unthrottled it would push everything else out of the capped log file.
+    private readonly LogThrottle drawErrors = new(60_000);
+
+    // Settings tab: the note is not saved between sessions; the status line belongs to the report it was set for.
+    private string reportNote = string.Empty;
+    private DiagnosticWriteResult? reportResult;
+    private string reportStatus = string.Empty;
 
     // UI-thread state.
     private IReadOnlyList<ArtisanListInfo> lists = [];
@@ -195,7 +207,7 @@ public sealed class ListBrowserWindow : Window
     }
 
     internal ListBrowserWindow(Configuration config, IArtisanListSource artisan, IItemInfo items, IItemCatalog catalog,
-        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, IPluginLog log)
+        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, DiagnosticReportWriter supportLog, IPluginLog log)
         : base("Luna Shopping List##LunaShoppingListBrowser")
     {
         this.config = config;
@@ -209,7 +221,9 @@ public sealed class ListBrowserWindow : Window
         // the plugin's lifetime, so there is no unsubscribe; WindowManager.Dispose drops its subscribers.
         manager.CustomListChanged += OnCustomListChanged;
         this.craftLists = craftLists;
+        this.supportLog = supportLog;
         this.log = log;
+        themeEditor = new ThemeEditor(config, log);
         Size = new Vector2(380, 560);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -217,8 +231,11 @@ public sealed class ListBrowserWindow : Window
     public override void OnOpen()
     {
         // One IPC call per opening, never per frame.
+        var startedMs = Environment.TickCount64;
+        log.Information("Opening the list browser");
         RefreshLists();
         RefreshCraftLists();
+        log.Information("Opened the list browser: {Count} Artisan lists in {Ms} ms", lists.Count, Environment.TickCount64 - startedMs);
     }
 
     public override void OnClose()
@@ -226,7 +243,14 @@ public sealed class ListBrowserWindow : Window
         deletePending = false;
         renaming = false;
         FlushUnsaved();
+        themeEditor.Flush();
+        log.Information("Closed the list browser");
     }
+
+    // The theme is pushed around the whole window, title bar included.
+    public override void PreDraw() => theme.Push(config.Theme, log);
+
+    public override void PostDraw() => theme.Pop();
 
     public override void Draw()
     {
@@ -313,21 +337,36 @@ public sealed class ListBrowserWindow : Window
                         ioNotice = string.Empty;
                         ioWarn = string.Empty;
                     }
+                    if (ImGui.BeginTabItem(DiagnosticText.Tab + "###lslSettings"))
+                    {
+                        try
+                        {
+                            DrawSettingsTab();
+                        }
+                        finally
+                        {
+                            ImGui.EndTabItem();
+                        }
+                    }
                 }
                 finally
                 {
                     ImGui.EndTabBar();
                 }
             }
+
+            // Outside the tabs, so closing the section or changing tab can't leave a theme edit unsaved.
+            themeEditor.SaveWhenSettled();
         }
         catch (Exception ex)
         {
-            log.Error(ex, "Drawing the list browser failed");
+            if (drawErrors.Allow("draw", Environment.TickCount64))
+                log.Error(ex, "Drawing the list browser failed");
             SetMessage("Something went wrong: " + ex.Message);
         }
 
         if (message.Length > 0)
-            WrappedColored(new Vector4(1f, 0.6f, 0.3f, 1f), message);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), message);
     }
 
     /// <summary>Coloured text that wraps at the window edge instead of being cut off.</summary>
@@ -379,7 +418,11 @@ public sealed class ListBrowserWindow : Window
                         if (filter.Length > 0 && !l.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
                             continue;
                         if (ImGui.Selectable($"{l.Name}##list{l.Id}"))
+                        {
+                            log.Information("Artisan list {Id} clicked", l.Id);
                             manager.OpenArtisanList(l.Id, l.Name);
+                            log.Information("Artisan list {Id} click handled", l.Id);
+                        }
                         ImGui.SameLine();
                         ImGui.TextDisabled($"(ID: {l.Id})");
                     }
@@ -405,6 +448,116 @@ public sealed class ListBrowserWindow : Window
             {
                 ImGui.PopTextWrapPos();
             }
+        }
+    }
+
+    // ---- Settings tab ----
+
+    private void DrawSettingsTab()
+    {
+        DrawSupportLog();
+        ImGui.Separator();
+        themeEditor.Draw(theme.Palette);
+    }
+
+    private void DrawSupportLog()
+    {
+        ImGui.TextUnformatted(DiagnosticText.Heading);
+        ImGui.PushTextWrapPos(0f);
+        try
+        {
+            ImGui.TextDisabled(DiagnosticText.Intro);
+        }
+        finally
+        {
+            ImGui.PopTextWrapPos();
+        }
+
+        ImGui.TextUnformatted(DiagnosticText.NoteLabel);
+        ImGui.InputTextMultiline("##lslReportNote", ref reportNote, DiagnosticReport.MaxNoteChars, new Vector2(-1, 80 * ImGuiHelpers.GlobalScale));
+
+        var running = supportLog.Running;
+        ImGui.BeginDisabled(running);
+        try
+        {
+            if (ImGui.Button(DiagnosticText.CreateButton))
+                supportLog.Start(reportNote);
+        }
+        finally
+        {
+            ImGui.EndDisabled();
+        }
+
+        if (supportLog.Running)
+        {
+            ImGui.TextDisabled(DiagnosticText.Creating);
+            return;
+        }
+
+        var last = supportLog.Last;
+        if (!ReferenceEquals(last, reportResult))
+        {
+            reportResult = last;
+            reportStatus = string.Empty;
+        }
+
+        if (last is { Ok: true, Path: { } path })
+        {
+            ImGui.TextUnformatted(DiagnosticText.SavedLabel);
+            ImGui.PushTextWrapPos(0f);
+            try
+            {
+                ImGui.TextUnformatted(path);
+            }
+            finally
+            {
+                ImGui.PopTextWrapPos();
+            }
+
+            if (ImGui.Button(DiagnosticText.OpenFolderButton))
+                reportStatus = OpenFolder(path) ? string.Empty : DiagnosticText.OpenFolderFailed;
+            ImGui.SameLine();
+            if (ImGui.Button(DiagnosticText.CopyPathButton))
+            {
+                ImGui.SetClipboardText(path);
+                reportStatus = DiagnosticText.Copied;
+            }
+
+            if (reportStatus.Length > 0)
+            {
+                ImGui.PushTextWrapPos(0f);
+                try
+                {
+                    ImGui.TextDisabled(reportStatus);
+                }
+                finally
+                {
+                    ImGui.PopTextWrapPos();
+                }
+            }
+        }
+        else if (last is { Ok: false })
+        {
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), DiagnosticText.Failed(last.Error));
+        }
+    }
+
+    // Opens the folder holding the report in the system's file browser.
+    private bool OpenFolder(string file)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = System.IO.Path.GetDirectoryName(file),
+                UseShellExecute = true,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.Warning("Could not open the support log folder ({Kind})", ex.GetType().Name);
+            return false;
         }
     }
 
@@ -470,10 +623,13 @@ public sealed class ListBrowserWindow : Window
     /// </summary>
     private void RefreshCraftLists()
     {
+        var startedMs = Environment.TickCount64;
+        log.Debug("Reading Allagan Tools' craft lists");
         try
         {
             craftAvailable = craftLists.IsAvailable;
             craftInfos = craftAvailable ? craftLists.GetLists() : [];
+            log.Debug("Read Allagan Tools' craft lists: available {Available}, {Count} lists in {Ms} ms", craftAvailable, craftInfos.Count, Environment.TickCount64 - startedMs);
         }
         catch (Exception ex)
         {
@@ -572,9 +728,9 @@ public sealed class ListBrowserWindow : Window
             ImGui.PopTextWrapPos();
         }
         if (craftNotice.Length > 0)
-            WrappedColored(new Vector4(0.5f, 0.9f, 0.5f, 1f), craftNotice);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Gain), craftNotice);
         if (craftWarn.Length > 0)
-            WrappedColored(new Vector4(1f, 0.6f, 0.3f, 1f), craftWarn);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), craftWarn);
     }
 
     private void PressCraftRefresh()
@@ -608,7 +764,10 @@ public sealed class ListBrowserWindow : Window
             }
             return null;
         }
+        var startedMs = Environment.TickCount64;
+        log.Information("Reading an Allagan Tools craft list");
         var read = craftLists.GetGoals(info.Key);
+        log.Information("Read an Allagan Tools craft list: ok {Ok}, {Count} finished items in {Ms} ms", read.Ok, read.Goals.Count, Environment.TickCount64 - startedMs);
         if (!read.Ok)
         {
             // An unknown key means the list was removed or renamed since the list of lists was read.
@@ -684,6 +843,7 @@ public sealed class ListBrowserWindow : Window
             config.Save();
             var count = saved.Goals.Count + saved.Items.Count;
             craftNotice = $"Saved {Plural.Of(count, "item")} as {saved.Name} in My shopping lists.";
+            log.Information("Saved an Allagan Tools list as shopping list {Id}: {Count} items", saved.Id, count);
         }
         catch (Exception ex)
         {
@@ -696,7 +856,7 @@ public sealed class ListBrowserWindow : Window
     {
         DrawCustomListsBody();
         if (notice.Length > 0)
-            WrappedColored(new Vector4(0.5f, 0.9f, 0.5f, 1f), notice);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Gain), notice);
     }
 
     private void DrawCustomListsBody()
@@ -1015,7 +1175,8 @@ public sealed class ListBrowserWindow : Window
                 ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed,
                     ImGui.CalcTextSize("9,999,999").X + style.FramePadding.X * 2 + (ImGui.GetFrameHeight() + style.ItemInnerSpacing.X) * 2 + padding);
                 ImGui.TableSetupColumn("##actions", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, ButtonWidth("Remove") + padding);
-                ImGui.TableHeadersRow();
+                using (theme.HeaderRow())
+                    ImGui.TableHeadersRow();
 
                 // Goals are only read here; a removal is applied after the loop. Only the display order is sorted: every id
                 // and every edit below uses the goal's item id, never its position.
@@ -1099,7 +1260,7 @@ public sealed class ListBrowserWindow : Window
             return;
         }
         foreach (var problem in result.Problems)
-            WrappedColored(new Vector4(1f, 0.6f, 0.3f, 1f), $"{ItemName(problem.ItemId)}: {problem.Error}");
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), $"{ItemName(problem.ItemId)}: {problem.Error}");
         if (ImGui.CollapsingHeader($"Materials from goals ({result.Requirements.Count})###goalMaterials"))
         {
             foreach (var r in result.Requirements)
@@ -1186,7 +1347,8 @@ public sealed class ListBrowserWindow : Window
                 ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed,
                     ImGui.CalcTextSize("9,999,999").X + style.FramePadding.X * 2 + (ImGui.GetFrameHeight() + style.ItemInnerSpacing.X) * 2 + padding);
                 ImGui.TableSetupColumn("##actions", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, ButtonWidth("Remove") + padding);
-                ImGui.TableHeadersRow();
+                using (theme.HeaderRow())
+                    ImGui.TableHeadersRow();
 
                 // Rows are only read here; a removal is applied after the loop. Only the display order is sorted: every id
                 // and every edit below uses the row's item id, never its position.
@@ -1539,9 +1701,9 @@ public sealed class ListBrowserWindow : Window
         if (ioInImport != forImport)
             return;
         if (ioNotice.Length > 0)
-            WrappedColored(new Vector4(0.5f, 0.9f, 0.5f, 1f), ioNotice);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Gain), ioNotice);
         if (ioWarn.Length > 0)
-            WrappedColored(new Vector4(1f, 0.6f, 0.3f, 1f), ioWarn);
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), ioWarn);
     }
 
     private void DrawImport()
@@ -1589,13 +1751,13 @@ public sealed class ListBrowserWindow : Window
         {
             ImGui.TextDisabled($"Detected: {KindLabel(importKind)} - {parsed.Count} {(parsed.Count == 1 ? "item" : "items")}");
             if (importError != null)
-                ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f), importError);
+                ImGui.TextColored(LslStyle.ToVector(theme.Palette.Warning), importError);
             if (importCut)
             {
                 ImGui.PushTextWrapPos(0f);
                 try
                 {
-                    ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f), CutOffText);
+                    ImGui.TextColored(LslStyle.ToVector(theme.Palette.Warning), CutOffText);
                 }
                 finally
                 {
@@ -1672,9 +1834,11 @@ public sealed class ListBrowserWindow : Window
     {
         try
         {
+            log.Information("Reading the clipboard");
             var clip = TextLimit.CutToBytes(ImGui.GetClipboardText() ?? string.Empty, PasteMaxTextBytes, out var wasCut);
             clipboardCutText = wasCut ? clip : null;
             pasteText = clip;
+            log.Information("Read {Count} characters from the clipboard, cut {Cut}", clip.Length, wasCut);
         }
         catch (Exception ex)
         {
@@ -1689,7 +1853,10 @@ public sealed class ListBrowserWindow : Window
         try
         {
             SetMessage(string.Empty);
+            var startedMs = Environment.TickCount64;
+            log.Information("Import: parsing {Count} characters", pasteText.Length);
             var result = ImportParser.Parse(pasteText, items, recipeData);
+            log.Information("Import: parsed as {Kind}, {Count} items, {Unmatched} unmatched lines in {Ms} ms", result.Kind, result.Requirements.Count, result.Unmatched.Count, Environment.TickCount64 - startedMs);
             parsed = result.Requirements;
             unmatchedLines = result.Unmatched;
             importKind = result.Kind;
@@ -1717,6 +1884,7 @@ public sealed class ListBrowserWindow : Window
         try
         {
             SetMessage(string.Empty);
+            log.Information("Import: saving as a shopping list, break down {Breakdown}", importBreakdown);
             var rows = ImportRows();
             if (rows.Count == 0)
             {
@@ -1729,6 +1897,7 @@ public sealed class ListBrowserWindow : Window
             var count = list.Items.Count;
             ioInImport = true;
             ioNotice = $"Saved {count} {(count == 1 ? "item" : "items")} as {list.Name}";
+            log.Information("Import: saved shopping list {Id} with {Count} items", list.Id, count);
         }
         catch (Exception ex)
         {
@@ -1841,7 +2010,7 @@ public sealed class ListBrowserWindow : Window
         if (craftAvailable && selected && ExportDisplayName() is { } sendName
             && craftInfos.Any(l => string.Equals(l.Name, CraftListOps.ExportName(sendName), StringComparison.OrdinalIgnoreCase)))
         {
-            WrappedColored(new Vector4(1f, 0.6f, 0.3f, 1f),
+            WrappedColored(LslStyle.ToVector(theme.Palette.Warning),
                 $"Allagan Tools already has a craft list called \"{CraftListOps.ExportName(sendName)}\". Sending again makes a second one.");
         }
 
@@ -1937,6 +2106,9 @@ public sealed class ListBrowserWindow : Window
     /// </summary>
     private void SendToAllagan()
     {
+        var startedMs = Environment.TickCount64;
+        var sent = 0;
+        log.Information("Export starting: {Kind}", "send to Allagan Tools");
         try
         {
             SetMessage(string.Empty);
@@ -1972,6 +2144,8 @@ public sealed class ListBrowserWindow : Window
                 return;
             }
             var result = craftLists.CreateList(CraftListOps.ExportName(name), goals);
+            sent = result.Ok ? goals.Count : 0;
+            log.Information("Allagan Tools answered the new craft list: {Status}", result.Status);
             if (result.Status != CraftListStatus.NotAvailable)
             {
                 // A failed send may still have left a list behind, so a failure blocks a quick second click too.
@@ -1990,6 +2164,10 @@ public sealed class ListBrowserWindow : Window
         {
             log.Error(ex, "Sending a list to Allagan Tools failed");
             SetMessage("Could not send the list: " + ex.Message);
+        }
+        finally
+        {
+            log.Information("Export finished: {Kind}, {Count} items in {Ms} ms", "send to Allagan Tools", sent, Environment.TickCount64 - startedMs);
         }
     }
 
@@ -2076,6 +2254,9 @@ public sealed class ListBrowserWindow : Window
 
     private void CopyTeamcraftLink()
     {
+        var startedMs = Environment.TickCount64;
+        var exported = 0;
+        log.Information("Export starting: {Kind}", "copy Teamcraft link");
         try
         {
             SetMessage(string.Empty);
@@ -2085,6 +2266,7 @@ public sealed class ListBrowserWindow : Window
                 return;
             var (link, craftable) = built;
             ImGui.SetClipboardText(link);
+            exported = craftable.Rows.Count;
             ioInImport = false;
             ioNotice = $"Copied a Teamcraft link for {craftable.Rows.Count} {(craftable.Rows.Count == 1 ? "item" : "items")}.";
             ioWarn = TeamcraftWarning(craftable, link);
@@ -2094,10 +2276,17 @@ public sealed class ListBrowserWindow : Window
             log.Error(ex, "Copying a Teamcraft link failed");
             SetMessage("Could not copy the link: " + ex.Message);
         }
+        finally
+        {
+            log.Information("Export finished: {Kind}, {Count} items in {Ms} ms", "copy Teamcraft link", exported, Environment.TickCount64 - startedMs);
+        }
     }
 
     private void OpenTeamcraftLink()
     {
+        var startedMs = Environment.TickCount64;
+        var exported = 0;
+        log.Information("Export starting: {Kind}", "open in Teamcraft");
         try
         {
             SetMessage(string.Empty);
@@ -2112,6 +2301,7 @@ public sealed class ListBrowserWindow : Window
                 return;
             }
             Dalamud.Utility.Util.OpenLink(link);
+            exported = craftable.Rows.Count;
             ioInImport = false;
             ioNotice = $"Opened Teamcraft with {craftable.Rows.Count} {(craftable.Rows.Count == 1 ? "item" : "items")}.";
             ioWarn = TeamcraftWarning(craftable, link);
@@ -2121,10 +2311,17 @@ public sealed class ListBrowserWindow : Window
             log.Error(ex, "Opening a Teamcraft link failed");
             SetMessage("Could not open the link: " + ex.Message);
         }
+        finally
+        {
+            log.Information("Export finished: {Kind}, {Count} items in {Ms} ms", "open in Teamcraft", exported, Environment.TickCount64 - startedMs);
+        }
     }
 
     private void CopyArtisanList()
     {
+        var startedMs = Environment.TickCount64;
+        var exported = 0;
+        log.Information("Export starting: {Kind}", "copy for Artisan");
         try
         {
             SetMessage(string.Empty);
@@ -2147,6 +2344,7 @@ public sealed class ListBrowserWindow : Window
                 return;
             }
             ImGui.SetClipboardText(result.Json);
+            exported = result.CraftedItems;
             ioInImport = false;
             ioNotice = $"Copied an Artisan list with {result.CraftedItems} {(result.CraftedItems == 1 ? "item" : "items")}.";
             if (result.SkippedItemIds.Count > 0)
@@ -2156,6 +2354,10 @@ public sealed class ListBrowserWindow : Window
         {
             log.Error(ex, "Copying an Artisan list failed");
             SetMessage("Could not copy the list: " + ex.Message);
+        }
+        finally
+        {
+            log.Information("Export finished: {Kind}, {Count} items in {Ms} ms", "copy for Artisan", exported, Environment.TickCount64 - startedMs);
         }
     }
 

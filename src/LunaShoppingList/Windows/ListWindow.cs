@@ -4,6 +4,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
+using LunaShoppingList.Windows.Theme;
 
 namespace LunaShoppingList.Windows;
 
@@ -27,10 +28,12 @@ public sealed class ListWindow : Window, IDisposable
     private const string ListChangedCancelledText = "The list changed, so the running build was cancelled.";
     private const string ListChangedDiscardedText = "The list changed, so the finished build was discarded.";
 
-    private static readonly Vector4 WarningColor = new(1f, 0.6f, 0.3f, 1f);
-    private static readonly Vector4 DimColor = new(0.6f, 0.6f, 0.6f, 1f);
-    private static readonly Vector4 ErrorColor = new(1f, 0.4f, 0.4f, 1f);
-    private static readonly Vector4 EnoughColor = new(0.45f, 0.85f, 0.45f, 1f);
+    private readonly LslStyle theme = new();
+
+    private Vector4 WarningColor => LslStyle.ToVector(theme.Palette.Warning);
+    private Vector4 DimColor => LslStyle.ToVector(theme.Palette.TextMuted);
+    private Vector4 ErrorColor => LslStyle.ToVector(theme.Palette.Loss);
+    private Vector4 EnoughColor => LslStyle.ToVector(theme.Palette.Gain);
 
     private readonly string key;
     private string title;
@@ -56,6 +59,8 @@ public sealed class ListWindow : Window, IDisposable
 
     // UI-thread state.
     private string sourceMessage = string.Empty;
+    // Set before the first frame is drawn, so that one frame is bracketed by log lines and no other.
+    private bool drawn;
 
     // True when the Untick crafted items option was on but the recipe index was not built yet, so nothing was unticked.
     private bool craftedPending;
@@ -172,6 +177,9 @@ public sealed class ListWindow : Window, IDisposable
         LoadList();
     }
 
+    /// <summary>How many ingredient rows the window holds, for the log.</summary>
+    internal int IngredientCount => rows.Count;
+
     /// <summary>Every build task that has not ended yet, the current one and any retired ones. UI thread only.</summary>
     internal Task[] RunningBuilds
     {
@@ -226,9 +234,18 @@ public sealed class ListWindow : Window, IDisposable
         RespectCloseHotkey = (artisanListId.HasValue || customListId != null) && !building;
     }
 
+    // The theme is pushed around the whole window, title bar included.
+    public override void PreDraw() => theme.Push(config.Theme, log);
+
+    public override void PostDraw() => theme.Pop();
+
     /// <inheritdoc />
     public override void Draw()
     {
+        var first = !drawn;
+        drawn = true;
+        if (first)
+            log.Debug("Drawing list window {Key} for the first time", key);
         ApplyPendingRecipeData();
         DrawHeader();
         ImGui.Separator();
@@ -239,6 +256,8 @@ public sealed class ListWindow : Window, IDisposable
         DrawBuild();
         ImGui.Separator();
         ImGui.TextWrapped(FootnoteText);
+        if (first)
+            log.Debug("Drew list window {Key}", key);
     }
 
     // ---- Loading ----
@@ -273,6 +292,9 @@ public sealed class ListWindow : Window, IDisposable
         goalsPending = false;
         goalProblems = [];
         finals = [];
+        var startedMs = Environment.TickCount64;
+        var outcome = "loaded";
+        log.Information("Loading list {Key}", key);
         try
         {
             if (artisanListId is int id)
@@ -281,6 +303,7 @@ public sealed class ListWindow : Window, IDisposable
                 if (list == null)
                 {
                     sourceMessage = NotStoredText;
+                    outcome = "not stored in Artisan's config";
                 }
                 else
                 {
@@ -299,6 +322,7 @@ public sealed class ListWindow : Window, IDisposable
                 {
                     session.LoadFromPaste(new PasteResult([], []));
                     sourceMessage = CustomListGoneText;
+                    outcome = "the shopping list is gone";
                 }
                 else
                 {
@@ -321,14 +345,17 @@ public sealed class ListWindow : Window, IDisposable
         catch (ArtisanConfigUnreadableException ex)
         {
             log.Warning(ex, "Loading list {Key} failed", key);
+            outcome = "Artisan's config could not be read";
             sourceMessage = UnreadableConfigText;
         }
         catch (Exception ex)
         {
             log.Error(ex, "Loading list {Key} failed", key);
+            outcome = "failed";
             sourceMessage = "Could not load the list: " + ex.Message;
         }
         RefreshRows();
+        log.Information("Load of list {Key} finished: {Outcome}, {Count} ingredients in {Ms} ms", key, outcome, rows.Count, Environment.TickCount64 - startedMs);
     }
 
     /// <summary>
@@ -587,7 +614,8 @@ public sealed class ListWindow : Window, IDisposable
                 ImGui.TableSetupColumn("Retainers", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("Retainers", padding));
                 ImGui.TableSetupColumn("House", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("House", padding));
                 ImGui.TableSetupColumn("Vendor", ImGuiTableColumnFlags.WidthFixed, vendorWidth);
-                ImGui.TableHeadersRow();
+                using (theme.HeaderRow())
+                    ImGui.TableHeadersRow();
                 // Every widget below is keyed by r.ItemId, never by position, so display order does not matter to it.
                 foreach (var r in SortedRows())
                 {
@@ -826,7 +854,7 @@ public sealed class ListWindow : Window, IDisposable
         return onYou is null && s.Retainers is null ? null : (onYou ?? 0) + (s.Retainers ?? 0);
     }
 
-    private static void DrawOnYou(OwnedSummary s, int needed)
+    private void DrawOnYou(OwnedSummary s, int needed)
     {
         if (OnYouTotal(s) is not long total)
             ImGui.TextDisabled("-");
@@ -1113,7 +1141,11 @@ public sealed class ListWindow : Window, IDisposable
                 ImGui.EndDisabled();
             }
             ImGui.SameLine();
-            if (ImGui.Button("Cancel build")) CancelBuild();
+            if (ImGui.Button("Cancel build"))
+            {
+                log.Information("Cancel pressed for the price build of {Key}", key);
+                CancelBuild();
+            }
         }
         else
         {
@@ -1180,17 +1212,31 @@ public sealed class ListWindow : Window, IDisposable
         // Listings older than the chosen number of hours are ignored (0 = keep every listing).
         var maxAgeHours = Math.Clamp(config.MaxListingAgeHours, 0, Configuration.MaxListingAgeHoursLimit);
         var listingFilter = new ListingFilter(maxAgeHours > 0 ? TimeSpan.FromHours(maxAgeHours) : null, DateTimeOffset.UtcNow);
-        var buildContext = new BuildContext(BuildContext.None.Held, BuildContext.None.FullyCovered, maxAgeHours) { Finals = finals };
+        // Read once: the same value decides the subtraction and is recorded for live progress.
+        var onlyWhatILack = config.BuyOnlyWhatILack;
+        // Live progress starts from the owned counts of every ticked item as they are now, read here on the UI thread from the
+        // published snapshot (no native reads).
+        var atBuild = new Dictionary<uint, OwnedReading>();
+        foreach (var r in requirements)
+            if (!excludedIds.Contains(r.ItemId) && !atBuild.ContainsKey(r.ItemId))
+                atBuild[r.ItemId] = owned.Reading(r.ItemId);
+        var buildContext = new BuildContext(BuildContext.None.Held, BuildContext.None.FullyCovered, maxAgeHours)
+        {
+            Finals = finals,
+            OnlyWhatILack = onlyWhatILack,
+            AtBuild = atBuild,
+        };
 
         // Buy only what I lack: the ticked items are reduced by what is held (bags, saddlebag, retainers, never the house) here on the
         // UI thread, where the owned snapshot is read. Unticked items are passed on unchanged so they are still listed as skipped.
-        if (config.BuyOnlyWhatILack)
+        if (onlyWhatILack)
         {
             var wanted = requirements.Where(r => !excludedIds.Contains(r.ItemId)).ToList();
             var subtraction = OwnedSubtraction.Apply(wanted, OwnedEverywhere);
             if (subtraction.Remaining.Count == 0)
             {
                 // Nothing to buy: no request is made, and the button stays usable.
+                log.Information("Price build for {Key} not needed: every ticked item is already held", key);
                 lock (buildGate)
                 {
                     generation++;
@@ -1207,7 +1253,12 @@ public sealed class ListWindow : Window, IDisposable
                 return;
             }
             requirements = subtraction.Remaining.Concat(requirements.Where(r => excludedIds.Contains(r.ItemId))).ToList();
-            buildContext = new BuildContext(subtraction.Held, subtraction.FullyCovered, maxAgeHours) { Finals = finals };
+            buildContext = new BuildContext(subtraction.Held, subtraction.FullyCovered, maxAgeHours)
+            {
+                Finals = finals,
+                OnlyWhatILack = onlyWhatILack,
+                AtBuild = atBuild,
+            };
         }
 
         int gen;
@@ -1227,6 +1278,8 @@ public sealed class ListWindow : Window, IDisposable
         var token = source.Token;
         cts = source;
         var progress = new BuildProgress(this, gen);
+        var startedMs = Environment.TickCount64;
+        log.Information("Price build {Build} for {Key} starting: {Count} items, scope {Scope}", gen, key, requirements.Count, scope);
 
         buildTask = Task.Run(async () =>
         {
@@ -1239,6 +1292,7 @@ public sealed class ListWindow : Window, IDisposable
                 try
                 {
                     progress.Report("Working out the cheapest plans...");
+                    log.Debug("Price build {Build} for {Key}: offers fetched in {Ms} ms, working out plan options", gen, key, Environment.TickCount64 - startedMs);
                     options = PlanFrontier.BuildDetailed(result, PlanFrontier.DefaultWorkBudget, PlanFrontier.DefaultExactWorkBudget, token).Options;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1249,6 +1303,7 @@ public sealed class ListWindow : Window, IDisposable
                 }
                 // A cancel pressed while the options were computed must not be overridden by a published result.
                 token.ThrowIfCancellationRequested();
+                log.Information("Price build {Build} for {Key} finished: {Items} items, {Options} plan options in {Ms} ms", gen, key, result.Items.Count, options.Count, Environment.TickCount64 - startedMs);
                 progress.Finish(() =>
                 {
                     pendingBook = result;
@@ -1259,11 +1314,13 @@ public sealed class ListWindow : Window, IDisposable
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                log.Information("Price build {Build} for {Key} cancelled after {Ms} ms", gen, key, Environment.TickCount64 - startedMs);
                 progress.Finish(() => progressText = "Cancelled.");
             }
             catch (Exception ex)
             {
                 log.Error(ex, "Building the shopping list failed");
+                log.Information("Price build {Build} for {Key} failed after {Ms} ms", gen, key, Environment.TickCount64 - startedMs);
                 progress.Finish(() =>
                 {
                     progressText = string.Empty;
@@ -1329,6 +1386,7 @@ public sealed class ListWindow : Window, IDisposable
         if (buildExclusions != null && !buildExclusions.SetEquals(session.ExportExclusions()))
         {
             progressText = TicksChangedText;
+            log.Information("Price build result for {Key} dropped: the ticks changed while it ran", key);
             return;
         }
 
