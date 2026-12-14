@@ -207,7 +207,7 @@ public sealed class ListBrowserWindow : Window
     }
 
     internal ListBrowserWindow(Configuration config, IArtisanListSource artisan, IItemInfo items, IItemCatalog catalog,
-        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, DiagnosticReportWriter supportLog, IPluginLog log)
+        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, DiagnosticReportWriter supportLog, IPluginLog log, string themesFolder)
         : base("Luna Shopping List##LunaShoppingListBrowser")
     {
         this.config = config;
@@ -223,7 +223,7 @@ public sealed class ListBrowserWindow : Window
         this.craftLists = craftLists;
         this.supportLog = supportLog;
         this.log = log;
-        themeEditor = new ThemeEditor(config, log);
+        themeEditor = new ThemeEditor(config, log, themesFolder);
         Size = new Vector2(380, 560);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -1190,7 +1190,7 @@ public sealed class ListBrowserWindow : Window
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted(ItemName(goal.ItemId));
+                        CutText.Full(ItemName(goal.ItemId));
 
                         ImGui.TableNextColumn();
                         ImGui.SetNextItemWidth(-1);
@@ -1362,7 +1362,7 @@ public sealed class ListBrowserWindow : Window
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted(ItemName(row.ItemId));
+                        CutText.Full(ItemName(row.ItemId));
 
                         ImGui.TableNextColumn();
                         ImGui.SetNextItemWidth(-1);

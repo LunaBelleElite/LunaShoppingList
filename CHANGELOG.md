@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0.0 - 2026-12-14
+
+- Save your colour themes under **My themes**, then load them again, delete them or share them as files.
+- Table column lines are bolder, and hovering over a cut-off item name in a table shows all of it.
+
 ## 1.4.0.0 - 2026-12-13
 
 - Listing already sold? Right-click the item in the route and mark it **Not there**.

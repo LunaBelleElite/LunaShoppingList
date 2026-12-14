@@ -11,11 +11,13 @@ public sealed record LslPalette(
     uint FrameActive, uint Header, uint HeaderHovered, uint HeaderActive, uint TabHovered, uint TabActive, uint TabUnfocusedActive,
     uint TableHeader, uint TableHeaderText, uint TableHeaderHovered, uint TableHeaderActive, uint Rule, uint RowAlt,
     uint TextSelected, uint ScrollbarBg, uint ScrollGrab, uint ScrollGrabHover, uint Accent, uint Gain, uint Loss, uint Warning,
-    uint Link, uint LinkHovered, uint LinkActive, uint GoodBoxFill, uint GoodBoxBorder, uint BarTrack)
+    uint Link, uint LinkHovered, uint LinkActive, uint GoodBoxFill, uint GoodBoxBorder, uint BarTrack, uint TableLine)
 {
     private const double MinText = ThemeSurfaces.MinTextContrast;
     private const double MinMuted = 3.0;
     private const double MinMark = 3.0;
+    // The lines between table columns are pulled toward the text so columns stand apart; ImGui cannot make them thicker.
+    private const int TableLinePercent = 45;
     // Some text is drawn see-through: table rows and the vendor column at 0.85, unselected plan options at 0.8.
     private const double RowText = 0.85;
     private const double OptionText = 0.8;
@@ -102,7 +104,8 @@ public sealed record LslPalette(
             Link: link,
             LinkHovered: linkHovered, LinkActive: linkActive,
             GoodBoxFill: Wash(WithAlpha(t.Gain, 0.28), 1.0, body, child), GoodBoxBorder: WithAlpha(t.Gain, 0.90),
-            BarTrack: barTrack);
+            BarTrack: barTrack,
+            TableLine: TableLineColour(t.Rule, ink, body, child, popup));
 
         // A surface as chosen when the text can be read on it, otherwise moved away from the text until it can.
         uint Surface(uint s, double textAlpha = 1.0) => Until(s, away, c => Reads(ink, c, textAlpha));
@@ -113,6 +116,20 @@ public sealed record LslPalette(
         uint Or(uint slot, uint fallback) => ThemeSurfaces.Contrast(ink, slot) >= MinText ? slot : fallback;
         // Buttons and input boxes also carry grey text (an input box's hint), so a slot kept there must hold that too.
         uint ForFrame(uint slot, uint fallback) => ThemeSurfaces.Contrast(t.TextMuted, slot) >= MinMuted ? Or(slot, fallback) : fallback;
+    }
+
+    // The table line: Rule pulled toward the text, but never harder to see than plain Rule on any of the surfaces. Where the
+    // full mix would be, the strongest weaker one that is not is used, down to Rule itself.
+    internal static uint TableLineColour(uint rule, uint ink, params uint[] surfaces)
+    {
+        for (var percent = TableLinePercent; percent > 0; percent--)
+        {
+            var line = Mix(rule, ink, percent / 100.0);
+            if (surfaces.All(s => ThemeSurfaces.Contrast(line, s) >= ThemeSurfaces.Contrast(rule, s)))
+                return line;
+        }
+
+        return rule;
     }
 
     // The player's text colour when it can be read on the page or the panel; otherwise the nearest colour that can be.

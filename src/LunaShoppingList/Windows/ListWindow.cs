@@ -628,7 +628,7 @@ public sealed class ListWindow : Window, IDisposable
                         PersistExclusions();
                     }
                     ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(Name(r.ItemId));
+                    CutText.Full(Name(r.ItemId));
                     // A set lookup once the item index is built (no sheet read); unknown items are treated as marketable, so no suffix.
                     if (!service.IsMarketable(r.ItemId))
                     {

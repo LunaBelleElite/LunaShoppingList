@@ -195,6 +195,11 @@ Open **Appearance** on the Settings tab. There are six themes to start from, Dar
 ledger being the one you get first, and you can change any colour. Changes show
 at once. **Copy theme as text** and **Paste theme** let you share one.
 
+To keep a set of colours, type a name under **My themes** and save it. You can
+load it again later, and Delete asks you to press it twice. **Open themes
+folder** shows one file per theme, so you can send one to a friend or drop
+theirs in.
+
 ## What it won't do
 
 What you own only comes off the bill if you tick Buy only what I lack. Without

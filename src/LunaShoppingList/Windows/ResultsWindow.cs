@@ -1631,6 +1631,8 @@ public sealed class ResultsWindow : Window, IDisposable
                     // Clicking the name copies it, so it can be pasted into the market board search. A done line's name is dimmed.
                     if (lineDone)
                         ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
+                    // Measured before drawing: it reads where the name is about to start.
+                    var nameCutOff = CutText.IsCutOff(itemName);
                     bool copy;
                     try
                     {
@@ -1644,7 +1646,7 @@ public sealed class ResultsWindow : Window, IDisposable
                     if (copy)
                         ImGui.SetClipboardText(itemName);
                     if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("Click to copy the item name");
+                        ImGui.SetTooltip(TextFit.CopyTip(itemName, nameCutOff));
                     DrawNotThereMenu(w.WorldId, l);
                     DrawStackText(l.StackSizes, l.Quantity);
                     if (l.Approximate)

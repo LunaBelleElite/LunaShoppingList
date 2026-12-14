@@ -90,7 +90,8 @@ public sealed class Plugin : IDalamudPlugin
             Log.Debug("Startup: starting windows");
             Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, RecipeData, WorldData, ShoppingService, sellingPrices,
                 new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, Log);
-            Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, supportLog, Log);
+            Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, supportLog, Log,
+                Path.Combine(PluginInterface.GetPluginConfigDirectory(), "themes"));
             WindowSystem.AddWindow(Browser);
 
             Log.Debug("Startup: registering IPC");
