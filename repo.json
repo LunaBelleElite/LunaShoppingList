@@ -3,7 +3,7 @@
     "Author": "LunaBelleElite",
     "Name": "Luna Shopping List",
     "InternalName": "LunaShoppingList",
-    "AssemblyVersion": "1.4.0.0",
+    "AssemblyVersion": "1.5.0.0",
     "Description": "Open an Artisan or Allagan Tools crafting list, or one you made in the plugin, and it asks Universalis for current prices. It shows where to buy each item and suggests the plan with the fewest worlds for what you're willing to spend.",
     "Punchline": "Turns a crafting list into a shopping list that says which world to buy each thing on.",
     "Tags": [
@@ -21,10 +21,10 @@
     "IsHide": false,
     "IsTestingExclusive": false,
     "DownloadCount": 0,
-    "LastUpdate": 1797197496,
-    "Changelog": "- Listing already sold? Right-click the item in the route and mark it **Not there**.\n- **Find items marked as no longer existing** then gives you a new route for just those items, in a second window.",
-    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.4.0.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.4.0.0/latest.zip",
-    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.4.0.0/latest.zip"
+    "LastUpdate": 1797273392,
+    "Changelog": "- Save your colour themes under **My themes**, then load them again, delete them or share them as files.\n- Table column lines are bolder, and hovering over a cut-off item name in a table shows all of it.",
+    "DownloadLinkInstall": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.5.0.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.5.0.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/LunaBelleElite/LunaShoppingList/releases/download/ver-1.5.0.0/latest.zip"
   }
 ]
