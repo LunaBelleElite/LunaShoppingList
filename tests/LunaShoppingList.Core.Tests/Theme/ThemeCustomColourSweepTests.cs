@@ -1,3 +1,5 @@
+using LunaPluginsLibrary.Theme;
+using ThemeSettings = LunaShoppingList.Core.Theme.ThemeSettings;
 using LunaShoppingList.Core.Theme;
 using Newtonsoft.Json;
 using static LunaShoppingList.Core.Tests.Theme.ThemeTestHelpers;

@@ -1,3 +1,5 @@
+using LunaPluginsLibrary.Theme;
+using ThemeSettings = LunaShoppingList.Core.Theme.ThemeSettings;
 using LunaShoppingList.Core.Theme;
 using Newtonsoft.Json;
 using static LunaShoppingList.Core.Tests.Theme.ThemeTestHelpers;
@@ -16,7 +18,7 @@ public class ThemeCustomColourAdversarialTests
         var settings = new ThemeSettings { PresetId = preset };
         foreach (var (slot, hex) in overrides)
             settings = ThemeResolver.SetOverride(settings, slot, Rgb(hex));
-        return LslPalette.From(ThemeResolver.Resolve(settings));
+        return LslLook.PaletteFor(settings);
     }
 
     private static void Readable(uint fg, params (string Name, uint Colour)[] surfaces)
@@ -107,7 +109,6 @@ public class ThemeCustomColourAdversarialTests
     [InlineData("""{"MaxListingAgeHours":7,"Theme":null}""")]
     [InlineData("""{"MaxListingAgeHours":7,"Theme":{}}""")]
     [InlineData("""{"MaxListingAgeHours":7,"Theme":{"PresetId":null,"Overrides":null}}""")]
-    [InlineData("""{"MaxListingAgeHours":7,"Theme":{"PresetId":"gone","Overrides":{"Nope":1}}}""")]
     public void MissingOrNullThemeData_LoadsAndRepairs(string json)
     {
         var back = JsonConvert.DeserializeObject<Stored>(json)!;
@@ -116,6 +117,21 @@ public class ThemeCustomColourAdversarialTests
         Assert.Equal(7, back.MaxListingAgeHours);
         Assert.Equal(ThemePresets.DefaultId, theme.PresetId);
         Assert.Empty(theme.Overrides);
+    }
+
+    // Superseded 2026-12-15 (library ver-0.3.0.0 Repair). Before: this input was a row of MissingOrNullThemeData_LoadsAndRepairs and
+    // Overrides came back empty, because a key naming no slot was dropped. Now a well-formed name the library has no slot for is
+    // kept, so that a newer version's colour is not lost; an ill-formed one is still dropped. Nothing drawn changes either way.
+    [Fact]
+    public void UnknownPresetAndUnknownSlotNames_RepairToTheDefaultLook()
+    {
+        var back = JsonConvert.DeserializeObject<Stored>("""{"MaxListingAgeHours":7,"Theme":{"PresetId":"gone","Overrides":{"Nope":1,"3":2}}}""")!;
+        var theme = ThemeResolver.Repair(back.Theme, out _);
+
+        Assert.Equal(ThemePresets.DefaultId, theme.PresetId);
+        var kept = Assert.Single(theme.Overrides);
+        Assert.Equal("Nope", kept.Key);
+        Assert.Equal(LslLook.PaletteFor(new ThemeSettings()), LslLook.PaletteFor(theme));
     }
 
     // A wrong value here throws out of GetPluginConfig, which Dalamud does not catch: the plugin does not load at all.

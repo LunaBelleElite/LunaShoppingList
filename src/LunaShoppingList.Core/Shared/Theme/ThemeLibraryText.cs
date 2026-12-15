@@ -1,4 +1,6 @@
-namespace LunaShoppingList.Core.Theme;
+// LunaPluginsLibrary (AGPL-3.0). Plugins get a copy of this file from the sync script: change it in the library, never in a plugin.
+// Ported from Luna Shopping List (same author, AGPL-3.0).
+namespace LunaPluginsLibrary.Theme;
 
 /// <summary>The words of the My themes part of the Appearance section.</summary>
 public static class ThemeLibraryText
@@ -33,4 +35,7 @@ public static class ThemeLibraryText
 
     /// <summary>When the folder will not open.</summary>
     public const string FolderFailed = "The folder could not be opened.";
+
+    /// <summary>The delete button after one press. The saved themes are shared, so deleting one deletes it for every plugin.</summary>
+    public const string ConfirmDeleteEverywhere = "Confirm delete (all plugins)";
 }

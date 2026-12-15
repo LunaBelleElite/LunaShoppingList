@@ -3,8 +3,10 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Ui;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
+using LunaShoppingList.Core.Theme;
 using LunaShoppingList.Windows.Theme;
 
 namespace LunaShoppingList.Windows;
@@ -67,7 +69,8 @@ public sealed class ListBrowserWindow : Window
     private readonly ICraftListSource craftLists;
     private readonly DiagnosticReportWriter supportLog;
     private readonly LslStyle theme = new();
-    private readonly ThemeEditor themeEditor;
+    // The support log is drawn in the shared settings window, which is not under this window's theme push, so it has its own palette.
+    private readonly PaletteCache settingsPalette = new();
     // A draw error repeats every frame; unthrottled it would push everything else out of the capped log file.
     private readonly LogThrottle drawErrors = new(60_000);
 
@@ -207,7 +210,7 @@ public sealed class ListBrowserWindow : Window
     }
 
     internal ListBrowserWindow(Configuration config, IArtisanListSource artisan, IItemInfo items, IItemCatalog catalog,
-        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, DiagnosticReportWriter supportLog, IPluginLog log, string themesFolder)
+        IRecipeLookup recipes, IRecipeData recipeData, WindowManager manager, ICraftListSource craftLists, DiagnosticReportWriter supportLog, IPluginLog log)
         : base("Luna Shopping List##LunaShoppingListBrowser")
     {
         this.config = config;
@@ -223,7 +226,6 @@ public sealed class ListBrowserWindow : Window
         this.craftLists = craftLists;
         this.supportLog = supportLog;
         this.log = log;
-        themeEditor = new ThemeEditor(config, log, themesFolder);
         Size = new Vector2(380, 560);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
@@ -243,7 +245,6 @@ public sealed class ListBrowserWindow : Window
         deletePending = false;
         renaming = false;
         FlushUnsaved();
-        themeEditor.Flush();
         log.Information("Closed the list browser");
     }
 
@@ -337,26 +338,12 @@ public sealed class ListBrowserWindow : Window
                         ioNotice = string.Empty;
                         ioWarn = string.Empty;
                     }
-                    if (ImGui.BeginTabItem(DiagnosticText.Tab + "###lslSettings"))
-                    {
-                        try
-                        {
-                            DrawSettingsTab();
-                        }
-                        finally
-                        {
-                            ImGui.EndTabItem();
-                        }
-                    }
                 }
                 finally
                 {
                     ImGui.EndTabBar();
                 }
             }
-
-            // Outside the tabs, so closing the section or changing tab can't leave a theme edit unsaved.
-            themeEditor.SaveWhenSettled();
         }
         catch (Exception ex)
         {
@@ -451,14 +438,10 @@ public sealed class ListBrowserWindow : Window
         }
     }
 
-    // ---- Settings tab ----
+    // ---- Settings tab (a tab of the shared settings window) ----
 
-    private void DrawSettingsTab()
-    {
-        DrawSupportLog();
-        ImGui.Separator();
-        themeEditor.Draw(theme.Palette);
-    }
+    /// <summary>The support log, as the tab it is drawn in inside the shared settings window.</summary>
+    internal SettingsTab SupportLogTab => new(DiagnosticText.Tab, DrawSupportLog);
 
     private void DrawSupportLog()
     {
@@ -538,7 +521,7 @@ public sealed class ListBrowserWindow : Window
         }
         else if (last is { Ok: false })
         {
-            WrappedColored(LslStyle.ToVector(theme.Palette.Warning), DiagnosticText.Failed(last.Error));
+            WrappedColored(LslStyle.ToVector(settingsPalette.Get(config.Theme).Warning), DiagnosticText.Failed(last.Error));
         }
     }
 

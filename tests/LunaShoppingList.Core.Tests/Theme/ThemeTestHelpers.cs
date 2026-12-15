@@ -1,3 +1,5 @@
+using LunaPluginsLibrary.Theme;
+using ThemeSettings = LunaShoppingList.Core.Theme.ThemeSettings;
 using LunaShoppingList.Core.Theme;
 
 namespace LunaShoppingList.Core.Tests.Theme;
@@ -10,8 +12,8 @@ internal static class ThemeTestHelpers
 
     public static LslTheme Preset(string id)
     {
-        Assert.True(ThemePresets.TryGet(id, out var p), "preset missing: " + id);
-        return p.Theme;
+        Assert.True(ThemePresets.TryGet(id, out _), "preset missing: " + id);
+        return LslTheme.From(ThemeResolver.Resolve(new ThemeSettings { PresetId = id }, LslLook.Profile));
     }
 
     private static double Channel(byte c)

@@ -1,4 +1,5 @@
-using LunaShoppingList.Core.Theme;
+using LunaPluginsLibrary.Theme;
+using LunaPluginsLibrary.Windows;
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
@@ -156,6 +157,7 @@ public static class DiagnosticReport
                 {
                     null => "-",
                     ThemeSettings t => t.PresetId + ", " + t.Overrides.Count.ToString(Inv) + " custom colour(s)",
+                    WindowSizeSetting w => w.Width.ToString(Inv) + " x " + w.Height.ToString(Inv),
                     string str => str.Length == 0 ? "(empty)" : str,
                     ICollection c => c.Count.ToString(Inv) + " item(s)",
                     IEnumerable => "(a list)",

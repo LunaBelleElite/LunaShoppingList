@@ -1,4 +1,6 @@
-namespace LunaShoppingList.Core.Theme;
+// LunaPluginsLibrary (AGPL-3.0). Plugins get a copy of this file from the sync script: change it in the library, never in a plugin.
+// Ported from Luna Shopping List (same author, AGPL-3.0).
+namespace LunaPluginsLibrary.Theme;
 
 /// <summary>
 /// Deleting a saved theme takes two presses on the same name. The first is forgotten once the button has not been shown:

@@ -1,3 +1,4 @@
+using LunaPluginsLibrary.Theme;
 using LunaShoppingList.Core.Theme;
 using static LunaShoppingList.Core.Tests.Theme.ThemeTestHelpers;
 
@@ -14,22 +15,6 @@ public class ThemePresetTests
             ThemePresets.All.Select(p => p.DisplayName).ToArray());
         Assert.Equal("dark-ledger", ThemePresets.DefaultId);
         Assert.Equal("dark-ledger", ThemePresets.Default.Id);
-    }
-
-    [Fact]
-    public void PresetIds_AreUnique()
-    {
-        var ids = ThemePresets.All.Select(p => p.Id).ToList();
-        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
-    }
-
-    [Fact]
-    public void TryGet_UnknownIsFalse()
-    {
-        Assert.False(ThemePresets.TryGet("nope", out _));
-        Assert.False(ThemePresets.TryGet(null, out _));
-        Assert.True(ThemePresets.TryGet("parchment", out var p));
-        Assert.Equal("Parchment", p.DisplayName);
     }
 
     [Theory]
@@ -161,26 +146,6 @@ public class ThemePresetTests
         var t = Preset("dark-ledger"); // Accent #c9a24a
         Assert.Equal("#a1823b", ThemeColour.ToHex(t.ButtonHover));
         Assert.Equal("#79612c", ThemeColour.ToHex(t.ButtonActive));
-    }
-
-    [Fact]
-    public void ThemeSlots_GroupAndNameEverySlotOnce()
-    {
-        Assert.Equal(Enum.GetValues<ThemeSlot>().OrderBy(s => (int)s), ThemeSlots.All.OrderBy(s => (int)s));
-        var grouped = ThemeSlots.Groups.SelectMany(ThemeSlots.InGroup).ToList();
-        // 2026-12-12: these three counts were 17 before the Warning slot.
-        Assert.Equal(18, grouped.Count);
-        Assert.Equal(18, grouped.Distinct().Count());
-        Assert.Equal("Gain", ThemeSlots.DisplayName(ThemeSlot.Gain));
-        Assert.Equal(ThemeSlotGroup.GainLoss, ThemeSlots.GroupOf(ThemeSlot.Loss));
-        Assert.Equal(ThemeSlotGroup.Text, ThemeSlots.GroupOf(ThemeSlot.TextMuted));
-        Assert.Equal(18, ThemeSlots.All.Select(ThemeSlots.DisplayName).Distinct().Count());
-        Assert.Equal("Warning", ThemeSlots.DisplayName(ThemeSlot.Warning));
-        Assert.Equal(ThemeSlotGroup.GainLoss, ThemeSlots.GroupOf(ThemeSlot.Warning));
-        Assert.True(ThemeSlots.TryFromName("Gain", out var s));
-        Assert.Equal(ThemeSlot.Gain, s);
-        Assert.False(ThemeSlots.TryFromName("gain", out _));
-        Assert.False(ThemeSlots.TryFromName("3", out _));
     }
 
     [Fact]

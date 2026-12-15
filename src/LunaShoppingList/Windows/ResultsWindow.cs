@@ -4,6 +4,8 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Ui;
+using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
 using LunaShoppingList.Windows.Theme;
@@ -42,6 +44,8 @@ public sealed class ResultsWindow : Window, IDisposable
     private readonly string listKey;
     private readonly ShoppingListService service;
     private readonly IWindowHost host;
+    private readonly WindowSizeMemory sizes;
+    private readonly WindowSizeTracker sizeTracker;
     private readonly IItemInfo items;
     private readonly OwnedItemsService owned;
     private readonly LifestreamService lifestream;
@@ -184,10 +188,12 @@ public sealed class ResultsWindow : Window, IDisposable
     /// Creates the window. <paramref name="listKey"/> is the list's key (also used for the window id), <paramref name="onClosed"/> is
     /// called with it when the user closes the window. <paramref name="round"/> is set for the window of items not found.
     /// </summary>
-    internal ResultsWindow(string listKey, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, ShoppingListService service, IUniversalisClient priceClient, IWindowHost host, Action<string> onClosed, IPluginLog log)
+    internal ResultsWindow(string listKey, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round, IItemInfo items, OwnedItemsService owned, LifestreamService lifestream, Func<uint, string?> dataCenterOf, IWorldData worlds, Configuration config, ShoppingListService service, IUniversalisClient priceClient, IWindowHost host, Action<string> onClosed, WindowSizeMemory sizes, IPluginLog log)
         : base(title + "###lsl-results-" + listKey + (round == null ? string.Empty : "-missing"))
     {
         this.log = log;
+        this.sizes = sizes;
+        sizeTracker = new WindowSizeTracker(sizes);
         this.listKey = listKey;
         key = round == null ? listKey : listKey + "-missing";
         this.service = service;
@@ -775,7 +781,11 @@ public sealed class ResultsWindow : Window, IDisposable
     }
 
     // The theme is pushed around the whole window, title bar included.
-    public override void PreDraw() => theme.Push(config.Theme, log);
+    public override void PreDraw()
+    {
+        this.ApplyKindSize(sizes);
+        theme.Push(config.Theme, log);
+    }
 
     public override void PostDraw() => theme.Pop();
 
@@ -786,6 +796,7 @@ public sealed class ResultsWindow : Window, IDisposable
         drawn = true;
         if (first)
             log.Debug("Drawing results window {Key} for the first time", key);
+        sizeTracker.ObserveCurrentSize();
         DrawHeader();
         ImGui.Separator();
 

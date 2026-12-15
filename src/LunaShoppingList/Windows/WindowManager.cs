@@ -1,5 +1,7 @@
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Ui;
+using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
 
@@ -29,6 +31,8 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private readonly IItemSources sources;
     private readonly IDropSources drops;
     private readonly IPluginLog log;
+    // What the gear in each window's title bar does.
+    private readonly Action openSettings;
 
     private readonly Dictionary<string, ListWindow> listWindows = new();
     private readonly Dictionary<string, ResultsWindow> resultsWindows = new();
@@ -36,6 +40,10 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private readonly Dictionary<string, ResultsWindow> missingWindows = new();
     private readonly Dictionary<string, string> resultTitles = new();
     private readonly Queue<Action> pending = new();
+
+    // One remembered window size for all list windows, another for all results windows.
+    private readonly WindowSizeMemory listSizes;
+    private readonly WindowSizeMemory resultsSizes;
 
     // Searches of closed results windows that were cancelled but had not ended yet. Unload waits for them too.
     private readonly List<Task> endingSearches = new();
@@ -46,7 +54,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     private int pasteCounter;
 
     public WindowManager(WindowSystem windowSystem, Configuration config, IArtisanListSource artisan, IItemInfo items,
-        IRecipeLookup recipes, IRecipeData recipeData, IWorldData worlds, ShoppingListService service, IUniversalisClient sellingPrices, MaterialsCalculator calc, OwnedItemsService owned, LifestreamService lifestream, IItemSources sources, IDropSources drops, IPluginLog log)
+        IRecipeLookup recipes, IRecipeData recipeData, IWorldData worlds, ShoppingListService service, IUniversalisClient sellingPrices, MaterialsCalculator calc, OwnedItemsService owned, LifestreamService lifestream, IItemSources sources, IDropSources drops, Action openSettings, IPluginLog log)
     {
         WindowSystem = windowSystem;
         this.config = config;
@@ -63,6 +71,9 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         this.sources = sources;
         this.drops = drops;
         this.log = log;
+        this.openSettings = openSettings;
+        listSizes = new WindowSizeMemory(config.ListWindowSize);
+        resultsSizes = new WindowSizeMemory(config.ResultsWindowSize);
     }
 
     public WindowSystem WindowSystem { get; }
@@ -152,8 +163,8 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     /// </summary>
     public void OpenFromCraftList(string name, IReadOnlyList<Requirement> requirements, IReadOnlyList<Requirement> finals)
     {
-        var n = ++pasteCounter;
-        AddList("paste-" + n, string.IsNullOrWhiteSpace(name) ? $"Allagan Tools list ({n})" : name, null, requirements, null, finals);
+        var title = string.IsNullOrWhiteSpace(name) ? "Allagan Tools list" : name;
+        AddList(CraftListKey.For(title, listWindows.ContainsKey), title, null, requirements, null, finals);
     }
 
     private void AddList(string key, string title, int? artisanListId, IReadOnlyList<Requirement>? requirements, string? customListId, IReadOnlyList<Requirement>? finals = null)
@@ -162,7 +173,8 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         var startedMs = Environment.TickCount64;
         log.Information("Opening list window {Key} from {Source}", key, source);
         var session = new ShoppingSession(calc, items);
-        var window = new ListWindow(key, title, artisanListId, requirements, customListId, finals, config, session, artisan, items, recipes, recipeData, worlds, service, owned, sources, drops, this, log);
+        var window = new ListWindow(key, title, artisanListId, requirements, customListId, finals, config, session, artisan, items, recipes, recipeData, worlds, service, owned, sources, drops, this, listSizes, log);
+        SettingsGear.AddTo(window, openSettings);
         listWindows[key] = window;
         window.IsOpen = true;
         pending.Enqueue(() => WindowSystem.AddWindow(window));
@@ -214,7 +226,11 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     }
 
     private ResultsWindow CreateResults(string key, string title, OfferBook book, IReadOnlyList<PlanOption> options, BuildContext context, MissingRound? round, Action<string> onClosed)
-        => new(key, title, book, options, context, round, items, owned, lifestream, DataCenterOf, worlds, config, service, sellingPrices, this, onClosed, log);
+    {
+        var window = new ResultsWindow(key, title, book, options, context, round, items, owned, lifestream, DataCenterOf, worlds, config, service, sellingPrices, this, onClosed, resultsSizes, log);
+        SettingsGear.AddTo(window, openSettings);
+        return window;
+    }
 
     // World id to data center name, built from the game's world list on first use (UI thread) and kept once it has entries.
     private Dictionary<uint, string>? dataCenters;
@@ -283,6 +299,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
     /// <summary>Applies queued window changes. Call at the start of every frame, before the window system draws.</summary>
     public void ProcessPending()
     {
+        SaveWindowSizes(unloading: false);
         while (pending.Count > 0)
         {
             try
@@ -292,6 +309,33 @@ internal sealed class WindowManager : IWindowHost, IDisposable
             catch (Exception ex)
             {
                 log.Error(ex, "Applying a window change failed");
+            }
+        }
+    }
+
+    // Every frame a size is saved once its resize has settled; on unload a size still waiting is saved at once.
+    private void SaveWindowSizes(bool unloading)
+    {
+        Save(listSizes, config.ListWindowSize, "list");
+        Save(resultsSizes, config.ResultsWindowSize, "results");
+
+        void Save(WindowSizeMemory memory, WindowSizeSetting setting, string name)
+        {
+            Action save = () =>
+            {
+                config.Save();
+                log.Information("Saved the {Kind} window size: {Width} x {Height}", name, setting.Width, setting.Height);
+            };
+            try
+            {
+                if (unloading)
+                    memory.Flush(save);
+                else
+                    memory.SaveIfSettled(Environment.TickCount64, save);
+            }
+            catch (Exception ex)
+            {
+                log.Warning(ex, "Saving the {Kind} window size failed", name);
             }
         }
     }
@@ -306,6 +350,7 @@ internal sealed class WindowManager : IWindowHost, IDisposable
         // closed list windows were already disposed by CloseList.
         pending.Clear();
         CustomListChanged = null;
+        SaveWindowSizes(unloading: true);
 
         var all = listWindows.Values.Concat(closingWindows).ToList();
         foreach (var w in all)

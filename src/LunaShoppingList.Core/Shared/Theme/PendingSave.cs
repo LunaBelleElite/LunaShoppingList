@@ -1,4 +1,6 @@
-namespace LunaShoppingList.Core.Theme;
+// LunaPluginsLibrary (AGPL-3.0). Plugins get a copy of this file from the sync script: change it in the library, never in a plugin.
+// Ported from Luna Shopping List (same author, AGPL-3.0).
+namespace LunaPluginsLibrary.Theme;
 
 /// <summary>
 /// An edit waiting to be saved. It stays waiting until a save succeeds; after a failed one the next try is held back,

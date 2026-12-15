@@ -4,13 +4,14 @@ using Dalamud.Interface.Utility;
 using Dalamud.Plugin.Services;
 using LunaShoppingList.Core;
 using LunaShoppingList.Core.Theme;
+using LibraryThemeSettings = LunaPluginsLibrary.Theme.ThemeSettings;
 
 namespace LunaShoppingList.Windows.Theme;
 
 /// <summary>
 /// One window's theme: <see cref="Push"/> in PreDraw (so the title bar is covered), <see cref="Pop"/> in PostDraw, and
 /// <see cref="Palette"/> for the colours a window draws itself. The palette is worked out again only when the stored
-/// theme object changes; every theme edit makes a new object. The mapping is in Core (<see cref="LslPalette"/>).
+/// theme object or its revision changes: the theme panel edits the object in place. The mapping is in Core (<see cref="LslPalette"/>).
 /// </summary>
 internal sealed class LslStyle
 {
@@ -19,24 +20,27 @@ internal sealed class LslStyle
     // Shared by every window, so a failure that repeats each frame writes one line a minute.
     private static readonly LogThrottle Failures = new(60_000);
 
-    private ThemeSettings? source;
+    private readonly PaletteCache palettes = new();
     private LslPalette? palette;
     private IDisposable? scope;
 
     /// <summary>The colours of the theme last pushed.</summary>
-    public LslPalette Palette => palette ??= LslPalette.From(ThemePresets.Default.Theme);
+    public LslPalette Palette => palette ??= LslLook.PaletteFor(null);
 
-    public void Push(ThemeSettings settings, IPluginLog log)
+    /// <summary>The same as <see cref="Push"/> for a caller that wants something to dispose: disposing pops.</summary>
+    public IDisposable PushScope(LibraryThemeSettings settings, IPluginLog log)
+    {
+        Push(settings, log);
+        return new PopOnDispose(this);
+    }
+
+    public void Push(LibraryThemeSettings settings, IPluginLog log)
     {
         // Normally already popped; this covers a frame whose PostDraw never ran.
         Pop();
         try
         {
-            if (palette == null || !ReferenceEquals(source, settings))
-            {
-                palette = LslPalette.From(ThemeResolver.Resolve(settings));
-                source = settings;
-            }
+            palette = palettes.Get(settings);
             scope = PushAll(palette);
         }
         catch (Exception ex)
@@ -136,6 +140,11 @@ internal sealed class LslStyle
         foreach (var (var, value) in vars)
             ImGui.PushStyleVar(var, value);
         return new Scope(colours.Length, vars.Length);
+    }
+
+    private sealed class PopOnDispose(LslStyle style) : IDisposable
+    {
+        public void Dispose() => style.Pop();
     }
 
     private sealed class Scope(int colours, int vars) : IDisposable

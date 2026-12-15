@@ -2,6 +2,8 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Ui;
+using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
 using LunaShoppingList.Windows.Theme;
@@ -55,6 +57,8 @@ public sealed class ListWindow : Window, IDisposable
     private readonly IItemSources sources;
     private readonly IDropSources drops;
     private readonly IWindowHost host;
+    private readonly WindowSizeMemory sizes;
+    private readonly WindowSizeTracker sizeTracker;
     private readonly IPluginLog log;
 
     // UI-thread state.
@@ -146,6 +150,7 @@ public sealed class ListWindow : Window, IDisposable
         IItemSources sources,
         IDropSources drops,
         IWindowHost host,
+        WindowSizeMemory sizes,
         IPluginLog log)
         : base(title + "###lsl-list-" + key)
     {
@@ -170,6 +175,8 @@ public sealed class ListWindow : Window, IDisposable
         this.sources = sources;
         this.drops = drops;
         this.host = host;
+        this.sizes = sizes;
+        sizeTracker = new WindowSizeTracker(sizes);
         this.log = log;
         Size = new Vector2(520, 560);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -235,7 +242,11 @@ public sealed class ListWindow : Window, IDisposable
     }
 
     // The theme is pushed around the whole window, title bar included.
-    public override void PreDraw() => theme.Push(config.Theme, log);
+    public override void PreDraw()
+    {
+        this.ApplyKindSize(sizes);
+        theme.Push(config.Theme, log);
+    }
 
     public override void PostDraw() => theme.Pop();
 
@@ -246,6 +257,7 @@ public sealed class ListWindow : Window, IDisposable
         drawn = true;
         if (first)
             log.Debug("Drawing list window {Key} for the first time", key);
+        sizeTracker.ObserveCurrentSize();
         ApplyPendingRecipeData();
         DrawHeader();
         ImGui.Separator();

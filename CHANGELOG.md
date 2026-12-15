@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0.0 - 2026-12-15
+
+- A gear in the title bar opens one **Settings** window with your colours and the support log. Saved themes are now shared with the other Luna plugins, and there is a new **Colour vision** choice.
+- Each list and where to buy window keeps its own size, and a new one starts at the last size you set.
+
 ## 1.5.0.0 - 2026-12-14
 
 - Save your colour themes under **My themes**, then load them again, delete them or share them as files.

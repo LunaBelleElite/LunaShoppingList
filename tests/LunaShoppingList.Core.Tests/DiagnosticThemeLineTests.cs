@@ -1,3 +1,5 @@
+using LunaPluginsLibrary.Theme;
+using ThemeSettings = LunaShoppingList.Core.Theme.ThemeSettings;
 using LunaShoppingList.Core.Theme;
 
 namespace LunaShoppingList.Core.Tests;

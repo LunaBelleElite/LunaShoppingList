@@ -1,16 +1,20 @@
+// LunaPluginsLibrary (AGPL-3.0). Plugins get a copy of this file from the sync script: change it in the library, never in a plugin.
+// Ported from Luna Gil Tracker (same author, AGPL-3.0).
 using System.Text;
 
-namespace LunaShoppingList.Core.Theme;
+namespace LunaPluginsLibrary.Theme;
 
 /// <summary>
-/// A plain-text form of <see cref="ThemeSettings"/> for copy and paste: a "PresetId=id" line, then one
-/// "Slot=#rrggbb" line per override in editor order. Alpha is not written; it is always opaque.
+/// A plain-text form of <see cref="ThemeSettings"/> for copy and paste and for saved themes: a "PresetId=id" line, then
+/// one "Name=#rrggbb" line per override. A well-formed name this version has no slot for is read, kept and written back,
+/// so a theme from a newer version loses nothing. Alpha is not written; it is always opaque.
 /// </summary>
 public static class ThemeText
 {
     private const string PresetKey = "PresetId";
 
-    /// <summary>Writes the settings. Override keys that are not slots are skipped.</summary>
+    /// <summary>Writes the settings: the slots in editor order, then other well-formed names in ordinal order. Keys that
+    /// are not well-formed names are skipped.</summary>
     /// <param name="settings">The settings.</param>
     /// <returns>The text, each line ending in a line feed.</returns>
     public static string Serialize(ThemeSettings settings)
@@ -19,11 +23,14 @@ public static class ThemeText
         sb.Append(PresetKey).Append('=').Append(settings.PresetId).Append('\n');
         if (settings.Overrides is not null)
         {
-            foreach (var slot in ThemeSlots.All)
+            var others = settings.Overrides.Keys
+                .Where(k => !ThemeSlots.TryFromName(k, out _) && ThemeSlots.IsWellFormedName(k))
+                .Order(StringComparer.Ordinal);
+            foreach (var name in ThemeSlots.All.Select(s => s.ToString()).Concat(others))
             {
-                if (settings.Overrides.TryGetValue(slot.ToString(), out var colour))
+                if (settings.Overrides.TryGetValue(name, out var colour))
                 {
-                    sb.Append(slot).Append('=').Append(ThemeColour.ToHex(colour)).Append('\n');
+                    sb.Append(name).Append('=').Append(ThemeColour.ToHex(colour)).Append('\n');
                 }
             }
         }
@@ -31,8 +38,8 @@ public static class ThemeText
         return sb.ToString();
     }
 
-    /// <summary>Reads text written by <see cref="Serialize"/>; never throws. It is false for an unknown preset,
-    /// an unknown slot, a bad colour, a repeated key, a line without "=", or no preset line.</summary>
+    /// <summary>Reads text written by <see cref="Serialize"/>; never throws. It is false for an unknown preset, a name
+    /// that is not well-formed, a bad colour, a repeated key, a line without "=", or no preset line.</summary>
     /// <param name="text">The text.</param>
     /// <param name="settings">The settings when parsed; a fresh default otherwise.</param>
     /// <returns>True when the whole text was understood.</returns>
@@ -74,7 +81,7 @@ public static class ThemeText
             }
             else
             {
-                if (!ThemeSlots.TryFromName(key, out _) || parsed.Overrides.ContainsKey(key) || !ThemeColour.TryParseHex(value, out var colour))
+                if (!ThemeSlots.IsWellFormedName(key) || parsed.Overrides.ContainsKey(key) || !ThemeColour.TryParseHex(value, out var colour))
                 {
                     return false;
                 }

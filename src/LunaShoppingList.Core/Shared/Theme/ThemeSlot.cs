@@ -1,4 +1,6 @@
-namespace LunaShoppingList.Core.Theme;
+// LunaPluginsLibrary (AGPL-3.0). Plugins get a copy of this file from the sync script: change it in the library, never in a plugin.
+// Ported from Luna Shopping List (same author, AGPL-3.0).
+namespace LunaPluginsLibrary.Theme;
 
 /// <summary>One named colour role of the look.</summary>
 public enum ThemeSlot
@@ -119,4 +121,12 @@ public static class ThemeSlots
         slot = default;
         return false;
     }
+
+    /// <summary>Whether a name could be a slot of some version of the library: a letter, then up to 39 more letters or
+    /// digits (ASCII), and not "PresetId". Theme text keeps such a name even when this version has no slot for it.</summary>
+    /// <param name="name">The name.</param>
+    /// <returns>True when the name has that shape.</returns>
+    public static bool IsWellFormedName(string? name) =>
+        name is { Length: >= 1 and <= 40 } && char.IsAsciiLetter(name[0]) && name.All(char.IsAsciiLetterOrDigit)
+        && name != "PresetId";
 }

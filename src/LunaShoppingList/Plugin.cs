@@ -3,9 +3,13 @@ using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Theme;
+using LunaPluginsLibrary.Ui;
 using LunaShoppingList.Adapters;
 using LunaShoppingList.Core;
+using LunaShoppingList.Core.Theme;
 using LunaShoppingList.Windows;
+using LunaShoppingList.Windows.Theme;
 
 namespace LunaShoppingList;
 
@@ -27,6 +31,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public readonly WindowSystem WindowSystem = new("LunaShoppingList");
     private ListBrowserWindow Browser { get; init; }
+    // The settings window every Luna plugin shares the look of: this plugin's own tabs, then Appearance.
+    private LunaSettingsWindow SettingsWindow { get; init; }
     private WindowManager Windows { get; init; }
 
     internal Configuration Configuration { get; }
@@ -45,6 +51,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly LunaShoppingListIpc? ipc;
     private readonly PluginLogFile? logFile;
     private readonly DiagnosticReportWriter supportLog;
+    private readonly LslStyle settingsStyle = new();
+    private readonly PaletteCache settingsPalettes = new();
     private int failedSteps;
 
     public Plugin()
@@ -88,11 +96,32 @@ public sealed class Plugin : IDalamudPlugin
             supportLog = new DiagnosticReportWriter(PluginInterface, DataManager, PlayerState, ClientState, Framework, Configuration, OwnedItems, logFile, Log);
 
             Log.Debug("Startup: starting windows");
+            var configDirectory = PluginInterface.GetPluginConfigDirectory();
+            var themesFolder = ThemeLibrary.SharedFolder(configDirectory);
+            ImportOldThemes(configDirectory, themesFolder);
             Windows = new WindowManager(WindowSystem, Configuration, ArtisanLists, ItemInfo, RecipeData, RecipeData, WorldData, ShoppingService, sellingPrices,
-                new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, Log);
-            Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, supportLog, Log,
-                Path.Combine(PluginInterface.GetPluginConfigDirectory(), "themes"));
+                new MaterialsCalculator(RecipeData), OwnedItems, Lifestream, ItemSources, DropSources, OpenSettings, Log);
+            Browser = new ListBrowserWindow(Configuration, ArtisanLists, ItemInfo, ItemInfo, RecipeData, RecipeData, Windows, CraftLists, supportLog, Log);
             WindowSystem.AddWindow(Browser);
+            SettingsGear.AddTo(Browser, OpenSettings);
+            // Built now, not on first open: it is what tells the library where the colour-vision choice is kept.
+            SettingsWindow = new LunaSettingsWindow(new PluginLook
+            {
+                PluginName = "Luna Shopping List",
+                WindowId = "LunaShoppingListSettings",
+                Profile = LslLook.Profile,
+                GetTheme = () => Configuration.Theme,
+                Save = Configuration.Save,
+                PushStyle = settings => settingsStyle.PushScope(settings, Log),
+                ThemesFolder = themesFolder,
+                ExtraTabs = [Browser.SupportLogTab],
+                SlotTip = LslLook.SlotTip,
+                GroupTitle = LslLook.GroupTitle,
+                AppearanceNote = LslLook.AdjustedNote,
+                ErrorColour = settings => settingsPalettes.Get(settings).Loss,
+                LogPrefix = "[LSL]",
+            }, Log);
+            WindowSystem.AddWindow(SettingsWindow);
 
             Log.Debug("Startup: registering IPC");
             // Other plugins can add an item to My shopping lists as a goal. A failure to register only loses the IPC, never the plugin.
@@ -118,7 +147,7 @@ public sealed class Plugin : IDalamudPlugin
 
             PluginInterface.UiBuilder.Draw += DrawUi;
             PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
-            PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
+            PluginInterface.UiBuilder.OpenConfigUi += OpenSettings;
 
             Log.Information("LSL startup finished in {Ms} ms", Environment.TickCount64 - startedMs);
         }
@@ -139,8 +168,10 @@ public sealed class Plugin : IDalamudPlugin
         {
             PluginInterface.UiBuilder.Draw -= DrawUi;
             PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
-            PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
+            PluginInterface.UiBuilder.OpenConfigUi -= OpenSettings;
         });
+        // Saves a theme edit not yet saved, while the settings it goes into are still there.
+        Step("dispose settings window", SettingsWindow.Dispose);
         // Stops a support log still being made, while what it reads is still there.
         Step("cancel support log", supportLog.Dispose);
         // Before any service or window is disposed, so no other plugin can change a list while the rest is torn down.
@@ -243,4 +274,27 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     public void ToggleMainUi() => Browser.Toggle();
+
+    // The title-bar gear and the plugin installer's settings button.
+    private void OpenSettings()
+    {
+        SettingsWindow.IsOpen = true;
+        SettingsWindow.BringToFront();
+    }
+
+    // Brings this plugin's own saved themes into the folder all Luna plugins share, once: the library remembers what it copied.
+    private static void ImportOldThemes(string configDirectory, string themesFolder)
+    {
+        try
+        {
+            var library = new ThemeLibrary(themesFolder, (operation, ex) => Log.Warning("Themes: the {Operation} step failed ({Kind})", operation, ex.GetType().Name));
+            var result = library.ImportFrom(Path.Combine(configDirectory, "themes"), "Shopping List");
+            if (!result.AlreadyDone)
+                Log.Information("Themes: brought over {Copied} saved themes ({Renamed} under a new name, {Same} already there, {Skipped} skipped)", result.Copied, result.Renamed, result.Same, result.Skipped);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Bringing over the saved themes failed");
+        }
+    }
 }

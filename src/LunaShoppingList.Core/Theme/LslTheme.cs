@@ -1,3 +1,5 @@
+using LunaPluginsLibrary.Theme;
+
 namespace LunaShoppingList.Core.Theme;
 
 /// <summary>
@@ -27,6 +29,18 @@ public sealed record LslTheme(
     uint HeaderText, uint Gain, uint Loss, uint Border, uint ButtonHover, uint ButtonActive, uint ScrollGrab,
     uint ScrollGrabHover, uint Selection, uint Warning)
 {
+    /// <summary>The colours <see cref="ThemeResolver.Resolve"/> gave, one for each slot, as this record.</summary>
+    /// <param name="colours">The resolved colours.</param>
+    /// <returns>The theme.</returns>
+    public static LslTheme From(ThemeColours colours) => new(
+        Page: colours[ThemeSlot.Page], Panel: colours[ThemeSlot.Panel], PanelAlt: colours[ThemeSlot.PanelAlt],
+        Rule: colours[ThemeSlot.Rule], Accent: colours[ThemeSlot.Accent], Text: colours[ThemeSlot.Text],
+        TextMuted: colours[ThemeSlot.TextMuted], HeaderBg: colours[ThemeSlot.HeaderBg], HeaderText: colours[ThemeSlot.HeaderText],
+        Gain: colours[ThemeSlot.Gain], Loss: colours[ThemeSlot.Loss], Border: colours[ThemeSlot.Border],
+        ButtonHover: colours[ThemeSlot.ButtonHover], ButtonActive: colours[ThemeSlot.ButtonActive],
+        ScrollGrab: colours[ThemeSlot.ScrollGrab], ScrollGrabHover: colours[ThemeSlot.ScrollGrabHover],
+        Selection: colours[ThemeSlot.Selection], Warning: colours[ThemeSlot.Warning]);
+
     /// <summary>The colour of one slot.</summary>
     /// <param name="slot">The slot.</param>
     /// <returns>Its packed colour.</returns>

@@ -1,8 +1,10 @@
 using System.Runtime.Serialization;
 using Dalamud.Configuration;
+using LunaPluginsLibrary.Theme;
+using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Core;
-using LunaShoppingList.Core.Theme;
 using Newtonsoft.Json.Serialization;
+using ThemeSettings = LunaShoppingList.Core.Theme.ThemeSettings;
 
 namespace LunaShoppingList;
 
@@ -51,6 +53,12 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>The window colours: a preset plus the player's own. A settings file without the member loads as the default preset.</summary>
     public ThemeSettings Theme { get; set; } = new();
 
+    /// <summary>The size new list windows open at. A settings file without the member remembers none.</summary>
+    public WindowSizeSetting ListWindowSize { get; set; } = new();
+
+    /// <summary>The size new results windows open at. A settings file without the member remembers none.</summary>
+    public WindowSizeSetting ResultsWindowSize { get; set; } = new();
+
     public TravelScopeKind LastScope { get; set; } = TravelScopeKind.CrossWorld;
 
     /// <summary>Last chosen Artisan list id, or null if none.</summary>
@@ -86,14 +94,19 @@ public sealed class Configuration : IPluginConfiguration
         DropNullSets(IncludedItemsByList);
         MaxListingAgeHours = Math.Clamp(MaxListingAgeHours, 0, MaxListingAgeHoursLimit);
         Theme = ThemeResolver.Repair(Theme, out _);
+        ListWindowSize ??= new();
+        ResultsWindowSize ??= new();
     }
 
-    // A theme in a shape the theme type cannot take in at all (a list, say) costs the theme, never the whole settings file.
+    // A theme or window size in a shape its type cannot take in at all (a list, say, or a word for a number) costs that
+    // setting, never the whole settings file.
     [OnError]
     internal void OnLoadError(StreamingContext context, ErrorContext error)
     {
-        if (error.Path == nameof(Theme) || error.Path.StartsWith(nameof(Theme) + ".", StringComparison.Ordinal))
+        if (IsWithin(nameof(Theme)) || IsWithin(nameof(ListWindowSize)) || IsWithin(nameof(ResultsWindowSize)))
             error.Handled = true;
+
+        bool IsWithin(string member) => error.Path == member || error.Path.StartsWith(member + ".", StringComparison.Ordinal);
     }
 
     // A null inner set would reach session.LoadFromList and throw; an absent entry means the same as an empty one.

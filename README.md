@@ -29,13 +29,12 @@ once.
 
 ## Pick a list
 
-Type `/lsl` to open the list browser. It has five tabs, and the last one,
-Settings, holds the colours and the support log. A list you pick opens in its own window, and
+Type `/lsl` to open the list browser. It has four tabs. A list you pick opens in its own window, and
 Find prices there opens a results window. You can have several of each open at
 once. Above the tabs sit **Untick crafted items when a
 list opens** and **Ignore listings older than (hours)**, and both apply to every
 list. Tick the first and lists open with every craftable ingredient unticked, so
-you only buy raw materials.
+you only buy raw materials. Each list and where to buy window keeps the size you give it, and a new one starts at the last size you set.
 
 **Artisan crafting lists.** Click a list to open it. The filter box narrows the
 names, and **Refresh lists** reads them from Artisan again. Artisan's premade and
@@ -191,14 +190,22 @@ purchase and leave an item marked done.
 
 ## Pick your own colours
 
-Open **Appearance** on the Settings tab. There are six themes to start from, Dark
-ledger being the one you get first, and you can change any colour. Changes show
-at once. **Copy theme as text** and **Paste theme** let you share one.
+Click the gear in the title bar of any of the plugin's windows to open its
+Settings window, then go to **Appearance**. There are six themes to start from,
+Dark ledger being the one you get first, and you can change any colour. Changes
+show at once and are still there after a restart. **Copy theme as text** and
+**Paste theme** let you share one.
+
+**Colour vision** swaps the good news, error and warning colours for ones that
+stay easy to tell apart if you see red and green, or blue and yellow, differently.
+It applies to every Luna plugin.
 
 To keep a set of colours, type a name under **My themes** and save it. You can
 load it again later, and Delete asks you to press it twice. **Open themes
 folder** shows one file per theme, so you can send one to a friend or drop
-theirs in.
+theirs in. Saved themes sit in one folder shared by all Luna plugins, so a theme
+you save here shows up in the others, and deleting it deletes it for all of them.
+Themes you saved before are brought over the first time you start the plugin.
 
 ## What it won't do
 
@@ -256,7 +263,7 @@ sells at its price, which a slow market won't do.
 [Open an issue](https://github.com/LunaBelleElite/LunaShoppingList/issues) and
 tell me what happened. I can't promise a fix by tomorrow, but I read every one.
 
-Please send a support log with it. Type `/lsl`, open the **Settings** tab, say
+Please send a support log with it. Click the gear in the title bar of the plugin's window, open the **Settings** tab, say
 what went wrong in the box and press **Create support log**. You get a text file
 with your versions, settings, lists, owned counts and the plugin's recent log.
 Nothing is sent for you. Character and retainer names the plugin knows, your
