@@ -191,7 +191,7 @@ public sealed class AppearancePanel
                         Apply(ThemeResolver.ResetSlot(theme, slot));
                     }
 
-                    Tip.Last(AppearanceText.ResetSlotTip);
+                    Tip.Last(look.ResetSlotTip ?? AppearanceText.ResetSlotTip);
                 }
             }
         }

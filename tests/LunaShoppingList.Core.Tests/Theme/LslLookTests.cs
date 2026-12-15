@@ -81,6 +81,10 @@ public class LslLookTests
             LslLook.AdjustedNote);
 
     [Fact]
+    public void TheResetTip_IsTheOldSentence()
+        => Assert.Equal("Puts this colour back to the preset's.", LslLook.ResetSlotTip);
+
+    [Fact]
     public void LslTheme_From_GivesEverySlotItsOwnColour()
     {
         var colours = new ThemeColours(ThemeSlots.All.ToDictionary(s => s, s => 0xFF000100u + (uint)(int)s));

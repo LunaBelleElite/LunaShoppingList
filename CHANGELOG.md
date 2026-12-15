@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0.1 - 2026-12-15
+
+- The colour reset button in Settings keeps its explanation text.
+
 ## 1.6.0.0 - 2026-12-15
 
 - A gear in the title bar opens one **Settings** window with your colours and the support log. Saved themes are now shared with the other Luna plugins, and there is a new **Colour vision** choice.

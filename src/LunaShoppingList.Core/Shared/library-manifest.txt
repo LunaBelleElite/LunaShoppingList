@@ -1,6 +1,6 @@
 # LunaPluginsLibrary copy. Do not edit files in this folder: change the library, publish, and sync again.
-library-version ver-0.3.0.0
-library-commit c2a27e389e521e01f40b9159c8df9efb0f475a96
+library-version ver-0.3.1.0
+library-commit 918154f6813d2a401eb56b06909cd35cf4f7d2a7
 file Sync/SharedCopyCheck.cs a59b381720da4c5ea03ced1bbf95cd922a032d1c04513069a85f7c54dd82bd4a
 file Theme/AppearanceText.cs ffaf36dd2835c982f4003b558bc3a6440d9db849cd251a8c45b11c82f1704ca4
 file Theme/ColourVision.cs 966805e384ac2ae7b985b53a62a9b868d15bcc55ec0efc173de93b6deddb4e4a

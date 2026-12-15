@@ -9,6 +9,9 @@ namespace LunaShoppingList.Core.Theme;
 /// </summary>
 public static class LslLook
 {
+    /// <summary>The tooltip on a colour's reset button.</summary>
+    public const string ResetSlotTip = "Puts this colour back to the preset's.";
+
     /// <summary>The line under the colours: what is drawn may differ from what was picked.</summary>
     public const string AdjustedNote = "Where a colour would make text or marks hard to see, what is drawn is adjusted. Your own colours are kept.";
 

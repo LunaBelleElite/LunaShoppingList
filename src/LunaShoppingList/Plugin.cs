@@ -117,6 +117,7 @@ public sealed class Plugin : IDalamudPlugin
                 ExtraTabs = [Browser.SupportLogTab],
                 SlotTip = LslLook.SlotTip,
                 GroupTitle = LslLook.GroupTitle,
+                ResetSlotTip = LslLook.ResetSlotTip,
                 AppearanceNote = LslLook.AdjustedNote,
                 ErrorColour = settings => settingsPalettes.Get(settings).Loss,
                 LogPrefix = "[LSL]",

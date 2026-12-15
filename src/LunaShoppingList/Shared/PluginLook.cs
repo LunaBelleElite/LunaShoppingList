@@ -41,6 +41,9 @@ public sealed class PluginLook
     /// <summary>The plugin's own tooltip for the Appearance tab; null gives the usual one, blank none.</summary>
     public string? AppearanceTabTip { get; init; }
 
+    /// <summary>The plugin's own tooltip for the Reset button beside a colour; null gives the usual one, blank none.</summary>
+    public string? ResetSlotTip { get; init; }
+
     /// <summary>The plugin's own tooltip for a slot; null, or a null result, gives the usual one.</summary>
     public Func<ThemeSlot, string?>? SlotTip { get; init; }
 
