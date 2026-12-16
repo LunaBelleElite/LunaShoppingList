@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0.2 - 2026-12-16
+
+- The selected tab's name in Settings is easier to read.
+
 ## 1.6.0.1 - 2026-12-15
 
 - The colour reset button in Settings keeps its explanation text.

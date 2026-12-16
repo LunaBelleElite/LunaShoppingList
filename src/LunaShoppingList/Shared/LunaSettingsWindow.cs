@@ -20,6 +20,10 @@ public sealed class LunaSettingsWindow : Window, IDisposable
     private bool drawFailureLogged;
     private bool saveFailureLogged;
     private readonly HashSet<string> failedTabs = new(StringComparer.Ordinal);
+    private string? pickedLastFrame;
+    private string? pickedThisFrame;
+    private string? hoveredLastFrame;
+    private string? hoveredThisFrame;
 
     /// <summary>Makes the window for one plugin; the plugin adds it to its window system.</summary>
     /// <param name="look">The plugin's description.</param>
@@ -133,15 +137,17 @@ public sealed class LunaSettingsWindow : Window, IDisposable
             return;
         }
 
+        // What was picked and hovered last frame decides the label colour of this frame: ImGui draws the label inside
+        // BeginTabItem, before it says whether the tab is picked.
+        pickedLastFrame = pickedThisFrame;
+        hoveredLastFrame = hoveredThisFrame;
+        pickedThisFrame = null;
+        hoveredThisFrame = null;
         try
         {
-            for (var i = 0; i < look.ExtraTabs.Count; i++)
-            {
-                var tab = look.ExtraTabs[i];
-                DrawTab(tab.Title, "###lplTab" + i, tab.Tooltip, tab.Draw);
-            }
-
+            DrawExtraTabs(afterAppearance: false);
             DrawTab(AppearanceText.TabTitle, "###lplTabAppearance", look.AppearanceTabTip ?? AppearanceText.TabTip, Appearance.Draw);
+            DrawExtraTabs(afterAppearance: true);
         }
         finally
         {
@@ -149,11 +155,34 @@ public sealed class LunaSettingsWindow : Window, IDisposable
         }
     }
 
+    // The ids keep the tab's place in the plugin's list, so moving a tab after Appearance does not change any tab's id.
+    private void DrawExtraTabs(bool afterAppearance)
+    {
+        for (var i = 0; i < look.ExtraTabs.Count; i++)
+        {
+            var tab = look.ExtraTabs[i];
+            if (tab.AfterAppearance == afterAppearance)
+            {
+                DrawTab(tab.Title, "###lplTab" + i, tab.Tooltip, tab.Draw);
+            }
+        }
+    }
+
     // A failure is caught inside the tab, so that the tabs after a broken one can still be picked.
     private void DrawTab(string title, string id, string? tooltip, Action draw)
     {
-        var open = ImGui.BeginTabItem(title + id);
+        var open = BeginTabItemReadable(title, id);
         // The tab is still the last item here, picked or not.
+        if (ImGui.IsItemHovered())
+        {
+            hoveredThisFrame = title;
+        }
+
+        if (open)
+        {
+            pickedThisFrame = title;
+        }
+
         Tip.Last(tooltip);
         if (!open)
         {
@@ -175,6 +204,31 @@ public sealed class LunaSettingsWindow : Window, IDisposable
         finally
         {
             ImGui.EndTabItem();
+        }
+    }
+
+    // A picked or hovered tab has a fill of its own (the plugin's style sets it), and the label stays in the Text colour, which
+    // can be too close to that fill. ImGui has no text colour per state, so the label colour is pushed around the tab for the
+    // tab that was picked or hovered last frame.
+    private bool BeginTabItemReadable(string title, string id)
+    {
+        var hovered = title == hoveredLastFrame;
+        var picked = title == pickedLastFrame;
+        if (!hovered && !picked)
+        {
+            return ImGui.BeginTabItem(title + id);
+        }
+
+        var fill = ImGui.GetColorU32(hovered ? ImGuiCol.TabHovered : ImGuiCol.TabActive);
+        var label = ThemeColour.LabelOn(fill, ImGui.GetColorU32(ImGuiCol.Text), ThemeResolver.Resolve(look.GetTheme())[ThemeSlot.Page]);
+        ImGui.PushStyleColor(ImGuiCol.Text, label);
+        try
+        {
+            return ImGui.BeginTabItem(title + id);
+        }
+        finally
+        {
+            ImGui.PopStyleColor();
         }
     }
 

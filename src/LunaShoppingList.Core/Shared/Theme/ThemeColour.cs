@@ -68,6 +68,54 @@ public static class ThemeColour
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
     }
 
+    /// <summary>The smallest contrast a label needs against its fill to be comfortable to read.</summary>
+    public const double ReadableContrast = 4.5;
+
+    /// <summary>The colour to draw a label in on a fill: the theme's own text colour when it reads on the fill, otherwise
+    /// the theme's Page colour when that reads, otherwise whichever of the two and black and white reads best. Alpha is ignored, so pass the fill as it shows.</summary>
+    /// <param name="fill">The packed fill behind the label.</param>
+    /// <param name="theme">The theme whose Text and Page colours are used.</param>
+    /// <returns>The packed label colour.</returns>
+    public static uint LabelOn(uint fill, ThemeColours theme)
+    {
+        ArgumentNullException.ThrowIfNull(theme);
+        return LabelOn(fill, theme[ThemeSlot.Text], theme[ThemeSlot.Page]);
+    }
+
+    /// <summary>The colour to draw a label in on a fill: <paramref name="text"/> when it reads on the fill, otherwise
+    /// <paramref name="page"/> when that reads, otherwise whichever of page, black and white reads best (the earlier wins a tie).
+    /// "Reads" means a contrast of at least <see cref="ReadableContrast"/>.</summary>
+    /// <param name="fill">The packed fill behind the label.</param>
+    /// <param name="text">The usual label colour.</param>
+    /// <param name="page">The theme's page colour, tried before black and white.</param>
+    /// <returns>The packed label colour.</returns>
+    public static uint LabelOn(uint fill, uint text, uint page)
+    {
+        if (Contrast(text, fill) >= ReadableContrast)
+        {
+            return text;
+        }
+
+        var best = page;
+        var bestContrast = Contrast(page, fill);
+        if (bestContrast >= ReadableContrast)
+        {
+            return page;
+        }
+
+        foreach (var candidate in new[] { FromRgb(0, 0, 0), FromRgb(255, 255, 255) })
+        {
+            var contrast = Contrast(candidate, fill);
+            if (contrast > bestContrast)
+            {
+                best = candidate;
+                bestContrast = contrast;
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>A colour part of the way from one colour to another, channel by channel.</summary>
     /// <param name="from">The colour at share 0.</param>
     /// <param name="to">The colour at share 1.</param>
