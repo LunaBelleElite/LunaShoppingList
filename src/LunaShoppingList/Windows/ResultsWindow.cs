@@ -4,6 +4,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Tables;
 using LunaPluginsLibrary.Ui;
 using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Adapters;
@@ -32,12 +33,6 @@ public sealed class ResultsWindow : Window, IDisposable
 
     /// <summary>The display numbers of one world's offer, computed once per book.</summary>
     private readonly record struct Row(string Units, string Price, string Cost, bool Partial, bool Stale, int UnitsN, int PriceN, long CostN, DateTimeOffset Reviewed, int CoverUnits);
-
-    /// <summary>
-    /// A table's displayed row order for one sort choice: positions into the table's natural rows. The natural rows, the
-    /// <see cref="AllocationState"/> and the <see cref="OfferBook"/> are never reordered; only this display list is.
-    /// </summary>
-    private sealed record SortedOrder(int Column, bool Ascending, RouteSummary? Summary, int[] Order);
 
     // The window's own key (the list key, with "-missing" for the window of items not found) and the list's key.
     private readonly string key;
@@ -69,13 +64,16 @@ public sealed class ResultsWindow : Window, IDisposable
     private (uint, uint)? buyEdit;
     private int buyEditValue;
 
-    // Click-to-sort state, per window only (never saved). ImGui keeps each table's chosen column and direction; these remember the
-    // order built for it, one entry per item's offers table and one per world's route table. Each table sorts on its own.
-    // An order is rebuilt only when the sort choice changes, a new book arrives, a plan option is applied, or (route) the summary
-    // changes. A typed quantity does NOT rebuild it, so a row never jumps away from under the box being edited; the new order shows
-    // the next time one of those happens.
-    private readonly Dictionary<uint, SortedOrder> offerOrders = new();
-    private readonly Dictionary<uint, SortedOrder> routeOrders = new();
+    // Click-to-sort state, per window only (never saved). Each item's offers table and each world's route table is a library SortableTable
+    // made once and kept here, so each sorts on its own and opens unsorted, in natural order. The row lists are cached too, because the
+    // table re-sorts whenever it is handed a different list object. A list is rebuilt only when the book arrives or a plan option is
+    // applied (offerEpoch is replaced), when the offers shown change, or (route) when the summary changes. A typed quantity does NOT
+    // rebuild a list, so a row never jumps away from under the box being edited; the new order shows the next time one of those happens.
+    private readonly TableRegistry<uint, SortableTable<OfferTableRow>> offerTables = new();
+    private readonly RowListCache<uint, OfferTableRow> offerRowLists = new();
+    private object offerEpoch = new();
+    private readonly TableRegistry<uint, SortableTable<RouteTableRow>> routeTables = new();
+    private readonly RowListCache<uint, RouteTableRow> routeRowLists = new();
 
     private const int VisibleOptionRows = 8;
 
@@ -296,8 +294,7 @@ public sealed class ResultsWindow : Window, IDisposable
         applied = c.Applied;
         state = c.State;
         rows = c.Rows;
-        offerOrders.Clear();
-        routeOrders.Clear();
+        offerEpoch = new object();
         itemOrder = null;
         if (planOptions.Count > 0)
             budget = Math.Min(requestedBudget, planOptions.Max(o => o.ExtraGil));
@@ -570,83 +567,8 @@ public sealed class ResultsWindow : Window, IDisposable
         applied = option;
         pinnedRows.Clear();
         state.Apply(option.Lines);
-        offerOrders.Clear();
+        offerEpoch = new object();
         dirty = true;
-    }
-
-    /// <summary>The column and direction the user chose by clicking a header of the current table, or false while unsorted.</summary>
-    private static bool TryReadSort(out int column, out bool ascending)
-    {
-        column = 0;
-        ascending = true;
-        var specs = ImGui.TableGetSortSpecs();
-        if (specs.IsNull || specs.SpecsCount < 1)
-            return false;
-        var spec = specs.Specs;
-        column = spec.ColumnIndex;
-        ascending = spec.SortDirection == ImGuiSortDirection.Ascending;
-        specs.SpecsDirty = false;
-        return true;
-    }
-
-    /// <summary>Compares two worlds' rows of one item in the chosen offers column. Buy compares the quantity chosen right now.</summary>
-    private Comparison<int>? OfferComparison(ItemOffers item, Row[] itemRows, int column) => column switch
-    {
-        0 => (a, b) => TableSort.CompareText(item.Worlds[a].WorldName, item.Worlds[b].WorldName),
-        1 => (a, b) => itemRows[a].UnitsN.CompareTo(itemRows[b].UnitsN),
-        2 => (a, b) => itemRows[a].PriceN.CompareTo(itemRows[b].PriceN),
-        3 => (a, b) => itemRows[a].CostN.CompareTo(itemRows[b].CostN),
-        // Age (formerly "Seen") sorts by age: ascending is the most recently reviewed first.
-        4 => (a, b) => itemRows[b].Reviewed.CompareTo(itemRows[a].Reviewed),
-        5 => (a, b) => state.GetQuantity(item.ItemId, item.Worlds[a].WorldId).CompareTo(state.GetQuantity(item.ItemId, item.Worlds[b].WorldId)),
-        _ => null,
-    };
-
-    private static int[] BuildOrder(int count, Comparison<int>? comparison, bool ascending)
-    {
-        var natural = new int[count];
-        for (var i = 0; i < count; i++)
-            natural[i] = i;
-        return TableSort.Order(natural, comparison, ascending).ToArray();
-    }
-
-    /// <summary>The display order of one item's worlds (positions into item.Worlds), or null for the natural order.</summary>
-    private int[]? OfferDisplayOrder(ItemOffers item, Row[] itemRows)
-    {
-        if (!TryReadSort(out var column, out var ascending))
-            return null;
-        if (offerOrders.TryGetValue(item.ItemId, out var cached) && cached.Column == column && cached.Ascending == ascending
-            && cached.Order.Length == item.Worlds.Count)
-            return cached.Order;
-        var order = BuildOrder(item.Worlds.Count, OfferComparison(item, itemRows, column), ascending);
-        offerOrders[item.ItemId] = new SortedOrder(column, ascending, null, order);
-        return order;
-    }
-
-    /// <summary>The display order of one world's route lines (positions into w.Lines), or null for the natural order.</summary>
-    private int[]? RouteDisplayOrder(RouteSummary s, WorldRoute w)
-    {
-        if (!TryReadSort(out var column, out var ascending))
-        {
-            // Unsorted again: forget the old order so the left pane goes back to the natural one with it.
-            routeOrders.Remove(w.WorldId);
-            return null;
-        }
-        if (routeOrders.TryGetValue(w.WorldId, out var cached) && cached.Column == column && cached.Ascending == ascending
-            && ReferenceEquals(cached.Summary, s) && cached.Order.Length == w.Lines.Count)
-            return cached.Order;
-        var lines = w.Lines;
-        Comparison<int>? comparison = column switch
-        {
-            0 => (a, b) => TableSort.CompareText(Name(lines[a].ItemId), Name(lines[b].ItemId)),
-            1 => (a, b) => lines[a].Quantity.CompareTo(lines[b].Quantity),
-            2 => (a, b) => lines[a].MinUnitPrice.CompareTo(lines[b].MinUnitPrice),
-            3 => (a, b) => lines[a].Cost.CompareTo(lines[b].Cost),
-            _ => null,
-        };
-        var order = BuildOrder(lines.Count, comparison, ascending);
-        routeOrders[w.WorldId] = new SortedOrder(column, ascending, s, order);
-        return order;
     }
 
     private long CheapestTotal => planOptions.Count > 0 ? planOptions[0].Total : 0;
@@ -1141,11 +1063,14 @@ public sealed class ResultsWindow : Window, IDisposable
     private IReadOnlyList<ItemOffers> ItemsInRouteOrder()
     {
         var s = CurrentSummary();
-        // The route tables may be sorted by the user; the left pane follows what the right shows. Each route table's chosen order is
-        // remembered by RouteDisplayOrder when that table draws, so the signature of those orders tells when the right side changed.
+        // The route tables may be sorted by the user; the left pane follows what the right shows. Each sorted route table keeps the rows
+        // as it last drew them (Ordered), so the signature of those orders tells when the right side changed. An unsorted table adds nothing.
         var signature = 0;
-        foreach (var o in routeOrders.Values)
-            signature = HashCode.Combine(signature, o.Column, o.Ascending, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o.Order));
+        foreach (var (_, table) in routeTables.All)
+        {
+            if (table.Levels.Count > 0)
+                signature = HashCode.Combine(signature, table.Levels.ToText(), System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(table.Ordered));
+        }
         if (itemOrder != null && ((ReferenceEquals(itemOrderSummary, s) && signature == itemOrderSignature) || ImGui.IsAnyItemActive()))
             return itemOrder;
 
@@ -1157,10 +1082,12 @@ public sealed class ResultsWindow : Window, IDisposable
         var seen = new HashSet<uint>();
         foreach (var w in s.Worlds)
         {
-            var shown = routeOrders.TryGetValue(w.WorldId, out var ro) && ReferenceEquals(ro.Summary, s) && ro.Order.Length == w.Lines.Count ? ro.Order : null;
+            // Only a sorted table, drawn for this very route, decides the order; otherwise the world's lines go in their natural order.
+            IReadOnlyList<RouteTableRow>? shown = routeTables.TryGet(w.WorldId, out var rt) && rt.Levels.Count > 0
+                && rt.Ordered.Count == w.Lines.Count && rt.Ordered.Count > 0 && ReferenceEquals(rt.Ordered[0].Summary, s) ? rt.Ordered : null;
             for (var k = 0; k < w.Lines.Count; k++)
             {
-                var l = w.Lines[shown == null ? k : shown[k]];
+                var l = shown == null ? w.Lines[k] : shown[k].Line;
                 if (byId.TryGetValue(l.ItemId, out var it) && seen.Add(l.ItemId))
                     ordered.Add(it);
             }
@@ -1317,131 +1244,134 @@ public sealed class ResultsWindow : Window, IDisposable
         }
 
         var itemRows = rows[item.ItemId];
-        var tableOpen = ImGui.BeginTable("##offers", 6, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.Sortable | ImGuiTableFlags.SortTristate);
-        try
+        var offerList = OfferRowsFor(item, itemRows, all);
+        var table = OfferTableFor(item.ItemId, itemRows);
+        // Display order only. Everything below looks the world up by item id and world id, never by displayed position.
+        table.Draw(offerList, row => DrawOfferRow(item, itemRows[row.Index], item.Worlds[row.Index]));
+    }
+
+    /// <summary>
+    /// The rows of an item's offers table, cut by natural position first ("Show top N", plus every world holding a quantity) so
+    /// that unsorted shows the natural first N and a sort only orders the rows that are shown. The same list object comes back
+    /// until the book or plan changes or the shown positions change, so the table keeps its order between frames.
+    /// </summary>
+    private IReadOnlyList<OfferTableRow> OfferRowsFor(ItemOffers item, Row[] itemRows, bool all)
+    {
+        var shown = OfferRowCut.Indices(item.Worlds.Count, TopWorlds, all, i =>
         {
-            if (!tableOpen)
-                return;
+            var key = (item.ItemId, item.Worlds[i].WorldId);
+            if (state.GetQuantity(item.ItemId, key.WorldId) > 0)
+                pinnedRows.Add(key);
+            return pinnedRows.Contains(key);
+        });
+        return offerRowLists.Get(item.ItemId, offerEpoch, shown, positions => positions.Select(i =>
+        {
+            var w = item.Worlds[i];
+            var r = itemRows[i];
+            return new OfferTableRow(i, w.WorldId, w.WorldName, r.UnitsN, r.PriceN, r.CostN, r.Reviewed);
+        }).ToList());
+    }
 
-            // Fixed columns are as wide as their header and their widest text, so a price range such as
-            // "15,150-17,000" is never cut off or run into the next column.
-            ImGui.TableSetupColumn("World");
-            ImGui.TableSetupColumn("For sale", ImGuiTableColumnFlags.WidthFixed, FitWidth("For sale", itemRows.Select(x => x.Units)));
-            ImGui.TableSetupColumn("Unit price", ImGuiTableColumnFlags.WidthFixed, FitWidth("Unit price", itemRows.Select(x => x.Price)));
-            ImGui.TableSetupColumn("Cost", ImGuiTableColumnFlags.WidthFixed, FitWidth("Cost", itemRows.Select(x => x.Cost)));
-            ImGui.TableSetupColumn("Age", ImGuiTableColumnFlags.WidthFixed, FitWidth("Age", new[] { "stale" }));
-            // The Buy column holds an InputInt, so its width follows the font (the box itself fills the cell), not a fixed pixel count.
-            ImGui.TableSetupColumn("Buy here", ImGuiTableColumnFlags.WidthFixed, ImGui.GetFontSize() * 9f);
-            // The header row is drawn by hand (what TableHeadersRow does) so the Age header can carry a tooltip.
-            ImGui.TableNextRow(ImGuiTableRowFlags.Headers);
-            for (var c = 0; c < 6; c++)
+    /// <summary>
+    /// The item's offers table, made once. The fixed columns are as wide as their header and their widest text, so a price range such
+    /// as "15,150-17,000" is never cut off. The table is not resizable and its id carries the widths, so when the data needs other
+    /// widths the table is made again (carrying the sort it had) and ImGui starts it at the new widths.
+    /// </summary>
+    private SortableTable<OfferTableRow> OfferTableFor(uint itemId, Row[] itemRows)
+    {
+        var units = FitWidth("For sale", itemRows.Select(x => x.Units));
+        var price = FitWidth("Unit price", itemRows.Select(x => x.Price));
+        var cost = FitWidth("Cost", itemRows.Select(x => x.Cost));
+        var age = FitWidth("Age", new[] { "stale" });
+        // The Buy column holds an InputInt, so its width follows the font (the box itself fills the cell), not a fixed pixel count.
+        var buy = ImGui.GetFontSize() * 9f;
+        var widths = $"{(int)units}_{(int)price}_{(int)cost}_{(int)age}_{(int)buy}";
+        return offerTables.Get(itemId, widths, previous => new SortableTable<OfferTableRow>($"##offers_{widths}",
+            OfferTable.Columns(r => state.GetQuantity(itemId, r.WorldId), units, price, cost, age, buy), null, null,
+            new SortableTableOptions<OfferTableRow>
             {
-                ImGui.TableSetColumnIndex(c);
-                using (theme.HeaderRow())
-                    ImGui.TableHeader(ImGui.TableGetColumnName(c));
-                if (c == 4 && ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Marked stale when the oldest listing used is over 24 hours old.");
-            }
+                TableFlags = ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp,
+                AllowUnsorted = true,
+                MultiLevel = true,
+                StartLevels = previous?.Levels,
+                RowId = OfferTable.RowId,
+                PushHeaderStyle = _ => theme.HeaderRow(),
+            }));
+    }
 
-            // Display order only. Everything below looks the world up by item id and world id, never by displayed position.
-            var order = OfferDisplayOrder(item, itemRows);
-            for (var k = 0; k < item.Worlds.Count; k++)
-            {
-                var i = order == null ? k : order[k];
-                var w = item.Worlds[i];
-                var qty = state.GetQuantity(item.ItemId, w.WorldId);
-                if (qty > 0)
-                    pinnedRows.Add((item.ItemId, w.WorldId));
-                if (!all && i >= TopWorlds && !pinnedRows.Contains((item.ItemId, w.WorldId)))
-                    continue;
-
-                var r = itemRows[i];
-                ImGui.PushID((int)w.WorldId);
-                try
-                {
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    if (DrawWorldLink(w.WorldName, "go"))
-                        lifestreamNote = lifestream.GoTo(w.WorldName);
-                    if (qty > 0)
-                    {
-                        DrawStackText(state.StackSizes(item.ItemId, w.WorldId), qty);
-                        DrawLineNote(lineProgress.GetValueOrDefault((w.WorldId, item.ItemId)), qty);
-                    }
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(r.Units);
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(r.Price);
-                    ImGui.TableNextColumn();
-                    if (r.Partial)
-                        ImGui.TextColored(Amber, r.Cost);
-                    else
-                        ImGui.TextUnformatted(r.Cost);
-                    if (r.CoverUnits > item.Needed && ImGui.IsItemHovered())
-                        ImGui.SetTooltip($"Listings are bought whole, so covering your need takes {Plural.Of(r.CoverUnits, "unit")} here.");
-                    ImGui.TableNextColumn();
-                    if (r.Stale)
-                        ImGui.TextColored(Amber, "stale");
-                    ImGui.TableNextColumn();
-                    // The box only ever shows a legal total. A typed number is applied on Enter or when the box is left (never per
-                    // keystroke, so state never holds an illegal amount) and snaps up through SetQuantity; the +/- buttons step
-                    // through the legal totals. The built-in step buttons are off (step 0) in favour of those.
-                    var style = ImGui.GetStyle();
-                    var buttonW = ImGui.CalcTextSize("+").X + style.FramePadding.X * 2;
-                    ImGui.SetNextItemWidth(Math.Max(ImGui.GetFontSize() * 2f, ImGui.GetContentRegionAvail().X - (buttonW + style.ItemSpacing.X) * 2));
-                    // The box edits a local copy that is kept across frames while it has focus (ImGui only writes the variable on a
-                    // frame where the text changed, so a fresh copy each frame would be lost on the frame the box is left).
-                    var thisBox = (item.ItemId, w.WorldId);
-                    var typed = buyEdit == thisBox ? buyEditValue : qty;
-                    ImGui.InputInt("##buy", ref typed, 0, 0);
-                    var edited = false;
-                    if (ImGui.IsItemDeactivatedAfterEdit())
-                    {
-                        // Fires once, on Enter and on click-away. Comparing with the stored quantity stops a repeat apply.
-                        if (typed != qty)
-                        {
-                            state.SetQuantity(item.ItemId, w.WorldId, typed);
-                            edited = true;
-                        }
-                        buyEdit = null;
-                    }
-                    else if (ImGui.IsItemActive())
-                    {
-                        buyEdit = thisBox;
-                        buyEditValue = typed;
-                    }
-                    else if (buyEdit == thisBox)
-                    {
-                        buyEdit = null; // left without an edit
-                    }
-                    ImGui.SameLine();
-                    if (ImGui.SmallButton("-##less"))
-                        edited |= StepBuy(item.ItemId, w.WorldId, -1);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("Step down to the next smaller amount that can be bought whole (0 removes it)");
-                    ImGui.SameLine();
-                    if (ImGui.SmallButton("+##more"))
-                        edited |= StepBuy(item.ItemId, w.WorldId, 1);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip("Step up to the next larger amount that can be bought whole");
-                    if (edited)
-                    {
-                        pinnedRows.Add((item.ItemId, w.WorldId));
-                        refreshNotice = false;
-                        applied = null;
-                        dirty = true;
-                    }
-                }
-                finally
-                {
-                    ImGui.PopID();
-                }
-            }
+    private void DrawOfferRow(ItemOffers item, Row r, WorldOffer w)
+    {
+        var qty = state.GetQuantity(item.ItemId, w.WorldId);
+        ImGui.TableSetColumnIndex(0);
+        if (DrawWorldLink(w.WorldName, "go"))
+            lifestreamNote = lifestream.GoTo(w.WorldName);
+        if (qty > 0)
+        {
+            DrawStackText(state.StackSizes(item.ItemId, w.WorldId), qty);
+            DrawLineNote(lineProgress.GetValueOrDefault((w.WorldId, item.ItemId)), qty);
         }
-        finally
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(r.Units);
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(r.Price);
+        ImGui.TableNextColumn();
+        if (r.Partial)
+            ImGui.TextColored(Amber, r.Cost);
+        else
+            ImGui.TextUnformatted(r.Cost);
+        if (r.CoverUnits > item.Needed && ImGui.IsItemHovered())
+            ImGui.SetTooltip($"Listings are bought whole, so covering your need takes {Plural.Of(r.CoverUnits, "unit")} here.");
+        ImGui.TableNextColumn();
+        if (r.Stale)
+            ImGui.TextColored(Amber, "stale");
+        ImGui.TableNextColumn();
+        // The box only ever shows a legal total. A typed number is applied on Enter or when the box is left (never per
+        // keystroke, so state never holds an illegal amount) and snaps up through SetQuantity; the +/- buttons step
+        // through the legal totals. The built-in step buttons are off (step 0) in favour of those.
+        var style = ImGui.GetStyle();
+        var buttonW = ImGui.CalcTextSize("+").X + style.FramePadding.X * 2;
+        ImGui.SetNextItemWidth(Math.Max(ImGui.GetFontSize() * 2f, ImGui.GetContentRegionAvail().X - (buttonW + style.ItemSpacing.X) * 2));
+        // The box edits a local copy that is kept across frames while it has focus (ImGui only writes the variable on a
+        // frame where the text changed, so a fresh copy each frame would be lost on the frame the box is left).
+        var thisBox = (item.ItemId, w.WorldId);
+        var typed = buyEdit == thisBox ? buyEditValue : qty;
+        ImGui.InputInt("##buy", ref typed, 0, 0);
+        var edited = false;
+        if (ImGui.IsItemDeactivatedAfterEdit())
         {
-            if (tableOpen)
-                ImGui.EndTable();
+            // Fires once, on Enter and on click-away. Comparing with the stored quantity stops a repeat apply.
+            if (typed != qty)
+            {
+                state.SetQuantity(item.ItemId, w.WorldId, typed);
+                edited = true;
+            }
+            buyEdit = null;
+        }
+        else if (ImGui.IsItemActive())
+        {
+            buyEdit = thisBox;
+            buyEditValue = typed;
+        }
+        else if (buyEdit == thisBox)
+        {
+            buyEdit = null; // left without an edit
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("-##less"))
+            edited |= StepBuy(item.ItemId, w.WorldId, -1);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Step down to the next smaller amount that can be bought whole (0 removes it)");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("+##more"))
+            edited |= StepBuy(item.ItemId, w.WorldId, 1);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Step up to the next larger amount that can be bought whole");
+        if (edited)
+        {
+            pinnedRows.Add((item.ItemId, w.WorldId));
+            refreshNotice = false;
+            applied = null;
+            dirty = true;
         }
     }
 
@@ -1504,7 +1434,7 @@ public sealed class ResultsWindow : Window, IDisposable
 
     /// <summary>
     /// A fixed column width that fits its header (with room for the sort arrow) and the widest of its texts, plus cell padding.
-    /// These tables are not resizable, so the width is applied again every frame and follows the data.
+    /// The table id carries the widths, so a table whose data needs other widths is made again.
     /// </summary>
     private static float FitWidth(string header, IEnumerable<string> texts)
     {
@@ -1618,72 +1548,66 @@ public sealed class ResultsWindow : Window, IDisposable
             var qtyWidth = FitWidth("Qty", w.Lines.Select(l => l.Quantity.ToString("N0")));
             var priceWidth = FitWidth("Price", w.Lines.Select(RoutePriceText));
             var costWidth = FitWidth("Cost", w.Lines.Select(l => l.Cost.ToString("N0")));
-            var routeOpen = ImGui.BeginTable($"##route{w.WorldId}_{(int)qtyWidth}_{(int)priceWidth}_{(int)costWidth}", 4,
-                ImGuiTableFlags.RowBg | ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.Sortable | ImGuiTableFlags.SortTristate);
-            try
-            {
-                if (!routeOpen)
-                    return;
-                ImGui.TableSetupColumn("Item");
-                ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed, qtyWidth);
-                ImGui.TableSetupColumn("Price", ImGuiTableColumnFlags.WidthFixed, priceWidth);
-                ImGui.TableSetupColumn("Cost", ImGuiTableColumnFlags.WidthFixed, costWidth);
-                using (theme.HeaderRow())
-                    ImGui.TableHeadersRow();
-                var order = RouteDisplayOrder(s, w);
-                for (var k = 0; k < w.Lines.Count; k++)
+            var routeRows = routeRowLists.Get(w.WorldId, s, Enumerable.Range(0, w.Lines.Count).ToArray(),
+                positions => positions.Select(p => new RouteTableRow(s, w.WorldId, w.Lines[p])).ToList());
+            var routeTable = routeTables.Get(w.WorldId, RouteTable.WidthSignature(qtyWidth, priceWidth, costWidth), previous => new SortableTable<RouteTableRow>(
+                RouteTable.TableId(w.WorldId, qtyWidth, priceWidth, costWidth), RouteTable.Columns(Name, qtyWidth, priceWidth, costWidth), null, null,
+                new SortableTableOptions<RouteTableRow>
                 {
-                    var l = w.Lines[order == null ? k : order[k]];
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    var itemName = Name(l.ItemId);
-                    var line = lineProgress.GetValueOrDefault((w.WorldId, l.ItemId));
-                    var lineDone = line is { Done: true };
-                    // Clicking the name copies it, so it can be pasted into the market board search. A done line's name is dimmed.
-                    if (lineDone)
-                        ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
-                    // Measured before drawing: it reads where the name is about to start.
-                    var nameCutOff = CutText.IsCutOff(itemName);
-                    bool copy;
-                    try
-                    {
-                        copy = ImGui.Selectable($"{itemName}##copy{w.WorldId}_{l.ItemId}");
-                    }
-                    finally
-                    {
-                        if (lineDone)
-                            ImGui.PopStyleColor();
-                    }
-                    if (copy)
-                        ImGui.SetClipboardText(itemName);
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(TextFit.CopyTip(itemName, nameCutOff));
-                    DrawNotThereMenu(w.WorldId, l);
-                    DrawStackText(l.StackSizes, l.Quantity);
-                    if (l.Approximate)
-                    {
-                        if (l.StackSizes.Count > 0)
-                            ImGui.SameLine();
-                        ImGui.TextDisabled("(estimate)");
-                        if (ImGui.IsItemHovered())
-                            ImGui.SetTooltip(EstimateTip);
-                    }
-                    DrawLineNote(line, l.Quantity);
-                    DrawMarkNote(w.WorldId, l);
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(l.Quantity.ToString("N0"));
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(RoutePriceText(l));
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(l.Cost.ToString("N0"));
-                }
-            }
-            finally
-            {
-                if (routeOpen)
-                    ImGui.EndTable();
-            }
+                    TableFlags = ImGuiTableFlags.RowBg | ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingStretchProp,
+                    AllowUnsorted = true,
+                    MultiLevel = true,
+                    StartLevels = previous?.Levels,
+                    RowId = RouteTable.RowId,
+                    PushHeaderStyle = _ => theme.HeaderRow(),
+                }));
+            routeTable.Draw(routeRows, row => DrawRouteRow(w, row.Line));
         }
+    }
+
+    private void DrawRouteRow(WorldRoute w, RouteLine l)
+    {
+        ImGui.TableSetColumnIndex(0);
+        var itemName = Name(l.ItemId);
+        var line = lineProgress.GetValueOrDefault((w.WorldId, l.ItemId));
+        var lineDone = line is { Done: true };
+        // Clicking the name copies it, so it can be pasted into the market board search. A done line's name is dimmed.
+        if (lineDone)
+            ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
+        // Measured before drawing: it reads where the name is about to start.
+        var nameCutOff = CutText.IsCutOff(itemName);
+        bool copy;
+        try
+        {
+            copy = ImGui.Selectable($"{itemName}##copy{w.WorldId}_{l.ItemId}");
+        }
+        finally
+        {
+            if (lineDone)
+                ImGui.PopStyleColor();
+        }
+        if (copy)
+            ImGui.SetClipboardText(itemName);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(TextFit.CopyTip(itemName, nameCutOff));
+        DrawNotThereMenu(w.WorldId, l);
+        DrawStackText(l.StackSizes, l.Quantity);
+        if (l.Approximate)
+        {
+            if (l.StackSizes.Count > 0)
+                ImGui.SameLine();
+            ImGui.TextDisabled("(estimate)");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(EstimateTip);
+        }
+        DrawLineNote(line, l.Quantity);
+        DrawMarkNote(w.WorldId, l);
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(l.Quantity.ToString("N0"));
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(RoutePriceText(l));
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(l.Cost.ToString("N0"));
     }
 
     // ---- Items not found ----

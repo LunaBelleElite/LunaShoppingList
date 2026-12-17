@@ -9,7 +9,7 @@ public class ItemSourceOrderTests
     private static ItemSource Cur(string currency, long cost) => new(ItemSourceKind.CurrencyVendor, currency, 100, cost, "Npc", "Zone", 0, 0);
 
     private static string[] Sorted(params (string Name, ItemSource[] Sources)[] rows)
-        => TableSort.Order(rows, (a, b) => ItemSourceOrder.Compare(a.Sources, b.Sources), true).Select(r => r.Name).ToArray();
+        => rows.OrderBy(r => r, Comparer<(string Name, ItemSource[] Sources)>.Create((a, b) => ItemSourceOrder.Compare(a.Sources, b.Sources))).Select(r => r.Name).ToArray();
 
     [Fact]
     public void A_row_with_a_vendor_sorts_before_a_row_without()

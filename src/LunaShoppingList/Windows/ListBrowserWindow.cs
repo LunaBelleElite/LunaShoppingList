@@ -148,65 +148,48 @@ public sealed class ListBrowserWindow : Window
     private EffectiveRequirementsResult? materials;
     private bool materialsDirty = true;
     private bool materialsWarmRequested;
-    // Display order of the two tables (click-to-sort headers). Window-only, never saved; the stored order never changes.
-    private readonly SortedRows goalSort = new();
-    private readonly SortedRows itemSort = new();
+    // One sortable table per list and kind (click-to-sort headers), made the first time that list is drawn. Window-only, never
+    // saved; the stored order never changes. Held per list id so each list keeps its own sort while the player switches lists.
+    private readonly Dictionary<string, SortableTable<CustomListItem>> goalTables = new();
+    private readonly Dictionary<string, SortableTable<CustomListItem>> itemTables = new();
 
     /// <summary>
-    /// The display order of one table, cached: the rows are ordered again only when the sort column or direction, the
-    /// list, or the rows (count or item ids in stored order) changed, or after a quantity edit was committed.
+    /// The table of one list and kind, made on first use. The pixel widths are worked out once, here, from the current style, and
+    /// follow the font size afterwards through <c>WidthScale</c>. The rows are the list's own list object, so the table re-sorts
+    /// when its count changes and when <see cref="InvalidateTables"/> is called (a committed quantity edit, a change from elsewhere).
     /// </summary>
-    private sealed class SortedRows
+    private SortableTable<CustomListItem> TableFor(Dictionary<string, SortableTable<CustomListItem>> tables, string listId, string tableId)
     {
-        private string? listId;
-        private int column = -1;
-        private bool ascending = true;
-        private bool dirty = true;
-        private uint[] storedIds = [];
-        private IReadOnlyList<CustomListItem> view = [];
+        if (tables.TryGetValue(listId, out var made))
+            return made;
 
-        /// <summary>The next call orders the rows again (a finished quantity edit may have moved a row).</summary>
-        public void Touch() => dirty = true;
-
-        public IReadOnlyList<CustomListItem> Get(string id, List<CustomListItem> rows, int sortColumn, bool sortAscending,
-            Func<uint, string> name)
+        var style = ImGui.GetStyle();
+        var padding = style.CellPadding.X * 2;
+        var qtyWidth = ImGui.CalcTextSize("9,999,999").X + style.FramePadding.X * 2 + (ImGui.GetFrameHeight() + style.ItemInnerSpacing.X) * 2 + padding;
+        var actionsWidth = ButtonWidth("Remove") + padding;
+        var baseFontSize = ImGui.GetFontSize();
+        var columns = CustomListTable.Columns(ItemName, qtyWidth, actionsWidth);
+        var table = new SortableTable<CustomListItem>(tableId, columns, null, null, new SortableTableOptions<CustomListItem>
         {
-            if (!dirty && listId == id && column == sortColumn && ascending == sortAscending && storedIds.Length == rows.Count)
-            {
-                var same = true;
-                for (var i = 0; i < rows.Count && same; i++)
-                    same = storedIds[i] == rows[i].ItemId;
-                if (same)
-                    return view;
-            }
-
-            Comparison<CustomListItem>? comparison = sortColumn switch
-            {
-                0 => (a, b) => TableSort.CompareText(name(a.ItemId), name(b.ItemId)),
-                1 => (a, b) => a.Quantity.CompareTo(b.Quantity),
-                _ => null,
-            };
-            view = TableSort.Order(rows, comparison, sortAscending);
-            storedIds = new uint[rows.Count];
-            for (var i = 0; i < rows.Count; i++)
-                storedIds[i] = rows[i].ItemId;
-            listId = id;
-            column = sortColumn;
-            ascending = sortAscending;
-            dirty = false;
-            return view;
-        }
+            TableFlags = ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable,
+            AllowUnsorted = true,
+            MultiLevel = true,
+            NotSortableColumns = CustomListTable.NotSortable,
+            RowId = CustomListTable.RowId,
+            PushHeaderStyle = _ => theme.HeaderRow(),
+            WidthScale = () => baseFontSize > 0f ? ImGui.GetFontSize() / baseFontSize : 1f,
+        });
+        tables[listId] = table;
+        return table;
     }
 
-    /// <summary>The sort the open table's header clicks chose: no column (stored order), or a column and a direction.</summary>
-    private static (int Column, bool Ascending) ReadSortSpecs()
+    /// <summary>The next draw orders the rows of one list again, in both of its tables.</summary>
+    private void InvalidateTables(string listId)
     {
-        var specs = ImGui.TableGetSortSpecs();
-        if (specs.IsNull || specs.SpecsCount < 1)
-            return (-1, true);
-        var spec = specs.Specs;
-        specs.SpecsDirty = false;
-        return (spec.ColumnIndex, spec.SortDirection != ImGuiSortDirection.Descending);
+        if (goalTables.TryGetValue(listId, out var goals))
+            goals.Invalidate();
+        if (itemTables.TryGetValue(listId, out var plain))
+            plain.Invalidate();
     }
 
     internal ListBrowserWindow(Configuration config, IArtisanListSource artisan, IItemInfo items, IItemCatalog catalog,
@@ -1146,72 +1129,44 @@ public sealed class ListBrowserWindow : Window
         var commitQuantity = false;
         // The list id scopes every widget id below, so a box on another list with the same item id is never the same widget.
         ImGui.PushID(list.Id);
-        var tableOpen = false;
         try
         {
-            tableOpen = ImGui.BeginTable("##customGoals", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.Sortable | ImGuiTableFlags.SortTristate);
-            if (tableOpen)
+            // Rows are only read here; a removal is applied after the loop. Only the display order is sorted: every id and
+            // every edit below uses the row's item id, never its position, and the table pushes that id around each row.
+            TableFor(goalTables, list.Id, "##customGoals").Draw(list.Goals, goal =>
             {
-                var style = ImGui.GetStyle();
-                var padding = style.CellPadding.X * 2;
-                ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch, 1f);
-                ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed,
-                    ImGui.CalcTextSize("9,999,999").X + style.FramePadding.X * 2 + (ImGui.GetFrameHeight() + style.ItemInnerSpacing.X) * 2 + padding);
-                ImGui.TableSetupColumn("##actions", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, ButtonWidth("Remove") + padding);
-                using (theme.HeaderRow())
-                    ImGui.TableHeadersRow();
+                ImGui.TableSetColumnIndex(0);
+                CutText.Full(ItemName(goal.ItemId));
 
-                // Goals are only read here; a removal is applied after the loop. Only the display order is sorted: every id
-                // and every edit below uses the goal's item id, never its position.
-                var (sortColumn, sortAscending) = ReadSortSpecs();
-                var rows = goalSort.Get(list.Id, list.Goals, sortColumn, sortAscending, ItemName);
-                for (var i = 0; i < rows.Count; i++)
+                ImGui.TableNextColumn();
+                ImGui.SetNextItemWidth(-1);
+                var qty = goal.Quantity;
+                var changed = ImGui.InputInt("##goalQty", ref qty, 1, 100);
+                if (changed)
                 {
-                    var goal = rows[i];
-                    ImGui.PushID((int)goal.ItemId);
-                    try
-                    {
-                        ImGui.TableNextRow();
-                        ImGui.TableNextColumn();
-                        CutText.Full(ItemName(goal.ItemId));
-
-                        ImGui.TableNextColumn();
-                        ImGui.SetNextItemWidth(-1);
-                        var qty = goal.Quantity;
-                        var changed = ImGui.InputInt("##goalQty", ref qty, 1, 100);
-                        if (changed)
-                        {
-                            CustomListOps.SetGoalQuantity(list, goal.ItemId, qty);
-                            unsavedListId = list.Id;
-                            notice = string.Empty;
-                            InvalidateMaterials();
-                        }
-                        // Typed edits are saved when the box is left; a step-button click is saved at once.
-                        if (ImGui.IsItemDeactivatedAfterEdit() || (changed && !ImGui.IsItemActive()))
-                            commitQuantity = true;
-
-                        ImGui.TableNextColumn();
-                        if (ImGui.SmallButton("Remove"))
-                            removeId = goal.ItemId;
-                    }
-                    finally
-                    {
-                        ImGui.PopID();
-                    }
+                    CustomListOps.SetGoalQuantity(list, goal.ItemId, qty);
+                    unsavedListId = list.Id;
+                    notice = string.Empty;
+                    InvalidateMaterials();
                 }
-            }
+                // Typed edits are saved when the box is left; a step-button click is saved at once.
+                if (ImGui.IsItemDeactivatedAfterEdit() || (changed && !ImGui.IsItemActive()))
+                    commitQuantity = true;
+
+                ImGui.TableNextColumn();
+                if (ImGui.SmallButton("Remove"))
+                    removeId = goal.ItemId;
+            });
         }
         finally
         {
-            if (tableOpen)
-                ImGui.EndTable();
             ImGui.PopID();
         }
         PushWrappedDim(GoalsNoteText);
 
         if (commitQuantity)
         {
-            goalSort.Touch();
+            InvalidateTables(list.Id);
             Commit(list);
         }
         if (removeId != 0)
@@ -1260,6 +1215,7 @@ public sealed class ListBrowserWindow : Window
     {
         if (id == selectedListId)
             InvalidateMaterials();
+        InvalidateTables(id);
     }
 
     /// <summary>The goals or the selection changed: the materials are worked out again the next time they are drawn.</summary>
@@ -1318,70 +1274,42 @@ public sealed class ListBrowserWindow : Window
         var commitQuantity = false;
         // The list id scopes every widget id below, so a box on another list with the same item id is never the same widget.
         ImGui.PushID(list.Id);
-        var tableOpen = false;
         try
         {
-            tableOpen = ImGui.BeginTable("##customItems", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Resizable | ImGuiTableFlags.Sortable | ImGuiTableFlags.SortTristate);
-            if (tableOpen)
+            // Rows are only read here; a removal is applied after the loop. Only the display order is sorted: every id and
+            // every edit below uses the row's item id, never its position, and the table pushes that id around each row.
+            TableFor(itemTables, list.Id, "##customItems").Draw(list.Items, row =>
             {
-                var style = ImGui.GetStyle();
-                var padding = style.CellPadding.X * 2;
-                ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch, 1f);
-                ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed,
-                    ImGui.CalcTextSize("9,999,999").X + style.FramePadding.X * 2 + (ImGui.GetFrameHeight() + style.ItemInnerSpacing.X) * 2 + padding);
-                ImGui.TableSetupColumn("##actions", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoSort, ButtonWidth("Remove") + padding);
-                using (theme.HeaderRow())
-                    ImGui.TableHeadersRow();
+                ImGui.TableSetColumnIndex(0);
+                CutText.Full(ItemName(row.ItemId));
 
-                // Rows are only read here; a removal is applied after the loop. Only the display order is sorted: every id
-                // and every edit below uses the row's item id, never its position.
-                var (sortColumn, sortAscending) = ReadSortSpecs();
-                var rows = itemSort.Get(list.Id, list.Items, sortColumn, sortAscending, ItemName);
-                for (var i = 0; i < rows.Count; i++)
+                ImGui.TableNextColumn();
+                ImGui.SetNextItemWidth(-1);
+                var qty = row.Quantity;
+                var changed = ImGui.InputInt("##qty", ref qty, 1, 100);
+                if (changed)
                 {
-                    var row = rows[i];
-                    ImGui.PushID((int)row.ItemId);
-                    try
-                    {
-                        ImGui.TableNextRow();
-                        ImGui.TableNextColumn();
-                        CutText.Full(ItemName(row.ItemId));
-
-                        ImGui.TableNextColumn();
-                        ImGui.SetNextItemWidth(-1);
-                        var qty = row.Quantity;
-                        var changed = ImGui.InputInt("##qty", ref qty, 1, 100);
-                        if (changed)
-                        {
-                            CustomListOps.SetQuantity(list, row.ItemId, qty);
-                            unsavedListId = list.Id;
-                            notice = string.Empty;
-                        }
-                        // Typed edits are saved when the box is left; a step-button click is saved at once.
-                        if (ImGui.IsItemDeactivatedAfterEdit() || (changed && !ImGui.IsItemActive()))
-                            commitQuantity = true;
-
-                        ImGui.TableNextColumn();
-                        if (ImGui.SmallButton("Remove"))
-                            removeId = row.ItemId;
-                    }
-                    finally
-                    {
-                        ImGui.PopID();
-                    }
+                    CustomListOps.SetQuantity(list, row.ItemId, qty);
+                    unsavedListId = list.Id;
+                    notice = string.Empty;
                 }
-            }
+                // Typed edits are saved when the box is left; a step-button click is saved at once.
+                if (ImGui.IsItemDeactivatedAfterEdit() || (changed && !ImGui.IsItemActive()))
+                    commitQuantity = true;
+
+                ImGui.TableNextColumn();
+                if (ImGui.SmallButton("Remove"))
+                    removeId = row.ItemId;
+            });
         }
         finally
         {
-            if (tableOpen)
-                ImGui.EndTable();
             ImGui.PopID();
         }
 
         if (commitQuantity)
         {
-            itemSort.Touch();
+            InvalidateTables(list.Id);
             Commit(list);
         }
         if (removeId != 0)

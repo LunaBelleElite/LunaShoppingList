@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.0.0 - 2026-12-17
+
+- You can now sort by more than one column at once.
+
 ## 1.6.0.2 - 2026-12-16
 
 - The selected tab's name in Settings is easier to read.

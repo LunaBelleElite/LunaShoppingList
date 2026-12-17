@@ -2,6 +2,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin.Services;
+using LunaPluginsLibrary.Tables;
 using LunaPluginsLibrary.Ui;
 using LunaPluginsLibrary.Windows;
 using LunaShoppingList.Adapters;
@@ -92,18 +93,16 @@ public sealed class ListWindow : Window, IDisposable
     private float vendorWantedFontKey;
     private bool vendorWantedReady;
 
-    // Click-to-sort state. Per window only: not saved, gone when the window closes. Sorting changes display order only;
-    // session.Requirements and rows are never reordered. Column -1 means no sort, which shows the natural order of rows.
-    private const int BuyColumn = 0, ItemColumn = 1, QuantityColumn = 2, OnYouColumn = 3, RetainersColumn = 4, HouseColumn = 5, VendorColumn = 6;
-    private const int IngredientColumns = 7;
-    private const long OwnedRefreshMs = 1000;
-    private int sortColumn = -1;
-    private bool sortAscending = true;
-    // The rows in display order; null when it must be rebuilt. Rebuilt only when the sort, the rows or the vendor index changed
-    // (and about once a second while sorted by a count column, whose numbers move with the inventory).
-    private IReadOnlyList<Requirement>? displayRows;
-    private bool displayVendorsReady;
-    private long displayBuiltAtMs;
+    // The ingredients table. Its sort lives in the library table: per window only, not saved, gone when the window closes, and
+    // it opens unsorted (the natural order of rows). Sorting changes display order only; session.Requirements and rows are never reordered.
+    // The table is made again when its layout id changes (see DrawIngredientTable), carrying the sort over.
+    private SortableTable<Requirement>? ingredientTable;
+    private string ingredientTableId = string.Empty;
+    private float ingredientTableHeight;
+    private readonly VendorRanks vendorRanks = new();
+    // When the table was last told its counts moved, and the vendor index state it last saw.
+    private long ingredientSortedAtMs;
+    private bool ingredientVendorsReady;
 
     // Shared with the background build task. Writes happen under buildGate; a build publishes its
     // result only while its generation is still current, so a superseded build can never show it.
@@ -439,7 +438,6 @@ public sealed class ListWindow : Window, IDisposable
         names.Clear();
         vendorText.Clear();
         vendorWantedWidth = -1f;
-        displayRows = null;
         CancelBuild();
         RetireCurrent();
         lock (buildGate)
@@ -607,156 +605,93 @@ public sealed class ListWindow : Window, IDisposable
         var padding = ImGui.GetStyle().CellPadding.X * 2;
         var wantedWidth = VendorWantedWidth(padding);
         var vendorWidth = Math.Min(wantedWidth, Math.Max(VendorColumnWidth(padding), ImGui.GetContentRegionAvail().X * 0.6f));
-        // A resizable table keeps the widths from its first frame and no public call sets one later, so the wanted Vendor
-        // width is part of the table id: when it changes the table starts over at the new width (and without a saved sort).
-        // The id uses the uncapped wanted width (rows, vendor state, font only), so resizing the window never changes it;
-        // the capped value only sets the initial column width. The column count is part of it too, so a table saved with fewer columns is never reused.
-        if (ImGui.BeginTable($"##ingredients{IngredientColumns}c{(int)wantedWidth}", IngredientColumns, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.Sortable | ImGuiTableFlags.SortTristate, new Vector2(-1, tableHeight)))
+        // The library table keeps the column widths from its first frame, so the wanted Vendor width is part of its id: when it
+        // changes the table is made again at the new width (and ImGui starts it over). The id uses the uncapped wanted width
+        // (rows, vendor state, font only), so resizing the window never changes it; the capped value only sets the initial column
+        // width. The column count is part of it too, so a table saved with fewer columns is never reused.
+        var tableId = IngredientTable.TableId((int)wantedWidth);
+        if (ingredientTable == null || tableId != ingredientTableId)
         {
-            try
-            {
-                ImGui.TableSetupScrollFreeze(0, 1);
-                // Item takes the leftover width; the fixed columns can be dragged wider or narrower by their borders.
-                // Their starting widths come from the current font, so they follow the font and UI scale.
-                ImGui.TableSetupColumn("Buy", ImGuiTableColumnFlags.WidthFixed | ImGuiTableColumnFlags.NoResize,
-                    Math.Max(ImGui.CalcTextSize("Buy").X, ImGui.GetFrameHeight()) + padding);
-                ImGui.TableSetupColumn("Item", ImGuiTableColumnFlags.WidthStretch, 1f);
-                ImGui.TableSetupColumn("Qty", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("Qty", padding));
-                ImGui.TableSetupColumn("On you", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("On you", padding));
-                ImGui.TableSetupColumn("Retainers", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("Retainers", padding));
-                ImGui.TableSetupColumn("House", ImGuiTableColumnFlags.WidthFixed, CountColumnWidth("House", padding));
-                ImGui.TableSetupColumn("Vendor", ImGuiTableColumnFlags.WidthFixed, vendorWidth);
-                using (theme.HeaderRow())
-                    ImGui.TableHeadersRow();
-                // Every widget below is keyed by r.ItemId, never by position, so display order does not matter to it.
-                foreach (var r in SortedRows())
-                {
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    var included = session.IsIncluded(r.ItemId);
-                    if (ImGui.Checkbox($"##inc{r.ItemId}", ref included))
-                    {
-                        session.SetIncluded(r.ItemId, included);
-                        PersistExclusions();
-                    }
-                    ImGui.TableNextColumn();
-                    CutText.Full(Name(r.ItemId));
-                    // A set lookup once the item index is built (no sheet read); unknown items are treated as marketable, so no suffix.
-                    if (!service.IsMarketable(r.ItemId))
-                    {
-                        ImGui.SameLine(0, 0);
-                        ImGui.TextDisabled(NotOnMarketSuffix);
-                    }
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(r.Quantity.ToString("N0"));
-
-                    // Counts come from a snapshot published by the framework thread; nothing native is read here.
-                    var summary = owned.Summarize(r.ItemId);
-                    ImGui.TableNextColumn();
-                    DrawOnYou(summary, r.Quantity);
-                    ImGui.TableNextColumn();
-                    DrawRetainers(summary, r.ItemId, r.Quantity);
-                    ImGui.TableNextColumn();
-                    DrawHouse(summary, r.ItemId, r.Quantity);
-                    ImGui.TableNextColumn();
-                    DrawVendor(r.ItemId);
-                }
-            }
-            finally
-            {
-                ImGui.EndTable();
-            }
+            ingredientTable = MakeIngredientTable(tableId, padding, vendorWidth, ingredientTable?.Levels);
+            ingredientTableId = tableId;
         }
+
+        ingredientTableHeight = tableHeight;
+        // The sort keys read counts and vendor state that change without the rows changing: tell the table when to sort again.
+        var now = Environment.TickCount64;
+        var vendorsReady = sources.IsReady;
+        if (IngredientTable.NeedsResort(ingredientTable.Levels, now, ingredientSortedAtMs, vendorsReady, ingredientVendorsReady))
+        {
+            ingredientTable.Invalidate();
+            ingredientSortedAtMs = now;
+        }
+        ingredientVendorsReady = vendorsReady;
+
+        // Every widget below is keyed by r.ItemId (RowId), never by position, so display order does not matter to it.
+        ingredientTable.Draw(rows, DrawIngredientRow);
         if (showRetainerNote)
             ImGui.TextDisabled(NoRetainerDataText);
     }
 
-    /// <summary>
-    /// The rows in the order the table shows them. Reads the table's sort spec (call between TableHeadersRow and the first row);
-    /// the ordered list is cached and rebuilt only when the spec, the rows or the vendor index changed.
-    /// </summary>
-    private IReadOnlyList<Requirement> SortedRows()
+    private SortableTable<Requirement> MakeIngredientTable(string id, float padding, float vendorWidth, TableSortLevels? carry)
     {
-        var specs = ImGui.TableGetSortSpecs();
-        if (specs.SpecsDirty)
+        // Item takes the leftover width; the fixed columns can be dragged wider or narrower by their borders.
+        // Their starting widths come from the current font, so they follow the font and UI scale.
+        // Unknown counts ('-') sort lowest, a missing vendor sorts last ascending (see IngredientTable and VendorRanks).
+        var columns = new List<TableColumn<Requirement>>
         {
-            if (specs.SpecsCount > 0)
-            {
-                var spec = specs.Specs[0];
-                sortColumn = spec.ColumnIndex;
-                sortAscending = spec.SortDirection != ImGuiSortDirection.Descending;
-            }
-            else
-            {
-                sortColumn = -1;
-            }
-            displayRows = null;
-            specs.SpecsDirty = false;
-        }
-
-        var now = Environment.TickCount64;
-        var countColumn = sortColumn is OnYouColumn or RetainersColumn or HouseColumn;
-        if (displayRows != null && sortColumn == VendorColumn && sources.IsReady != displayVendorsReady)
-            displayRows = null;
-        if (displayRows != null && countColumn && now - displayBuiltAtMs >= OwnedRefreshMs)
-            displayRows = null;
-        if (displayRows != null)
-            return displayRows;
-
-        displayBuiltAtMs = now;
-        displayVendorsReady = sources.IsReady;
-        displayRows = TableSort.Order(rows, BuildComparison(), sortAscending);
-        return displayRows;
+            new("Buy", r => IngredientTable.BuyKey(session.IsIncluded(r.ItemId)), null,
+                Math.Max(ImGui.CalcTextSize("Buy").X, ImGui.GetFrameHeight()) + padding, fixedWidth: true, noResize: true),
+            new("Item", r => Name(r.ItemId), null, 1f),
+            new("Qty", r => r.Quantity, null, CountColumnWidth("Qty", padding), fixedWidth: true),
+            new("On you", r => IngredientTable.CountKey(OnYouTotal(owned.Summarize(r.ItemId))), null, CountColumnWidth("On you", padding), fixedWidth: true),
+            new("Retainers", r => IngredientTable.CountKey(owned.Summarize(r.ItemId).Retainers), null, CountColumnWidth("Retainers", padding), fixedWidth: true),
+            new("House", r => IngredientTable.CountKey(owned.Summarize(r.ItemId).House), null, CountColumnWidth("House", padding), fixedWidth: true),
+            new("Vendor", r => vendorRanks.Rank(rows, sources.IsReady, sources.For, r.ItemId), null, vendorWidth, fixedWidth: true),
+        };
+        return new SortableTable<Requirement>(id, columns, null, null, new SortableTableOptions<Requirement>
+        {
+            TableFlags = ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.Resizable | ImGuiTableFlags.BordersInnerV,
+            OuterSizeProvider = () => new Vector2(0, ingredientTableHeight),
+            FreezeRows = 1,
+            AllowUnsorted = true,
+            MultiLevel = true,
+            StartLevels = carry,
+            PushHeaderStyle = _ => theme.HeaderRow(),
+            RowId = r => (int)r.ItemId,
+        });
     }
 
-    /// <summary>Sort keys by item id. A repeated id keeps its first key instead of throwing on the draw thread.</summary>
-    private static Dictionary<uint, T> KeysById<T>(IEnumerable<Requirement> source, Func<Requirement, T> key)
+    private void DrawIngredientRow(Requirement r)
     {
-        var map = new Dictionary<uint, T>();
-        foreach (var r in source)
-            map.TryAdd(r.ItemId, key(r));
-        return map;
-    }
-
-    /// <summary>The comparison for the sorted column, with its sort keys read once per sort rather than once per comparison; null for no sort.</summary>
-    private Comparison<Requirement>? BuildComparison()
-    {
-        switch (sortColumn)
+        ImGui.TableSetColumnIndex(0);
+        var included = session.IsIncluded(r.ItemId);
+        if (ImGui.Checkbox($"##inc{r.ItemId}", ref included))
         {
-            case BuyColumn:
-                // Ticked rows first when ascending. Taken when the sort is made: ticking a row afterwards does not move it.
-                var ticked = KeysById(rows, r => session.IsIncluded(r.ItemId) ? 0 : 1);
-                return (a, b) => ticked[a.ItemId].CompareTo(ticked[b.ItemId]);
-            case ItemColumn:
-                return (a, b) => TableSort.CompareText(Name(a.ItemId), Name(b.ItemId));
-            case QuantityColumn:
-                return (a, b) => a.Quantity.CompareTo(b.Quantity);
-            case OnYouColumn:
-            {
-                // Unknown ('-') sorts lowest.
-                var keys = KeysById(rows, r => OnYouTotal(owned.Summarize(r.ItemId)) ?? long.MinValue);
-                return (a, b) => keys[a.ItemId].CompareTo(keys[b.ItemId]);
-            }
-            case RetainersColumn:
-            {
-                var keys = KeysById(rows, r => owned.Summarize(r.ItemId).Retainers ?? long.MinValue);
-                return (a, b) => keys[a.ItemId].CompareTo(keys[b.ItemId]);
-            }
-            case HouseColumn:
-            {
-                // Unknown ('-', no house counted yet) sorts lowest.
-                var keys = KeysById(rows, r => owned.Summarize(r.ItemId).House ?? long.MinValue);
-                return (a, b) => keys[a.ItemId].CompareTo(keys[b.ItemId]);
-            }
-            case VendorColumn:
-            {
-                // While the vendor index is not ready every row has no sources, so the order stays as it was.
-                var keys = KeysById(rows, r => sources.IsReady ? sources.For(r.ItemId) : []);
-                return (a, b) => ItemSourceOrder.Compare(keys[a.ItemId], keys[b.ItemId]);
-            }
-            default:
-                return null;
+            session.SetIncluded(r.ItemId, included);
+            PersistExclusions();
         }
+        ImGui.TableNextColumn();
+        CutText.Full(Name(r.ItemId));
+        // A set lookup once the item index is built (no sheet read); unknown items are treated as marketable, so no suffix.
+        if (!service.IsMarketable(r.ItemId))
+        {
+            ImGui.SameLine(0, 0);
+            ImGui.TextDisabled(NotOnMarketSuffix);
+        }
+        ImGui.TableNextColumn();
+        ImGui.TextUnformatted(r.Quantity.ToString("N0"));
+
+        // Counts come from a snapshot published by the framework thread; nothing native is read here.
+        var summary = owned.Summarize(r.ItemId);
+        ImGui.TableNextColumn();
+        DrawOnYou(summary, r.Quantity);
+        ImGui.TableNextColumn();
+        DrawRetainers(summary, r.ItemId, r.Quantity);
+        ImGui.TableNextColumn();
+        DrawHouse(summary, r.ItemId, r.Quantity);
+        ImGui.TableNextColumn();
+        DrawVendor(r.ItemId);
     }
 
     /// <summary>A count column wide enough for its header and for a six-digit count, at the current font size.</summary>

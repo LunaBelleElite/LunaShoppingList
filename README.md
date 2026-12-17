@@ -112,8 +112,8 @@ The list window shows every ingredient with a **Buy** box.
 - **Ignore listings older than (hours)**, above the list browser's tabs, skips
   old listings. It starts at 24, and 0 turns it off. The results say how many
   listings were hidden.
-- Click a column header to sort, and click again to reverse it. Closing the
-  window puts the list's own order back.
+- Click a column header to sort, click again to reverse it, and once more to
+  put the list's own order back.
 - **Reload list** reads the list again. Use it after changing the list somewhere
   else, or when the window says recipe data is still loading. If recipe data
   fails to load, it tries 3 times and stops, and Reload list starts it again.
