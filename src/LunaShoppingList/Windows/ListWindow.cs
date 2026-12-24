@@ -1230,11 +1230,17 @@ public sealed class ListWindow : Window, IDisposable
         var startedMs = Environment.TickCount64;
         log.Information("Price build {Build} for {Key} starting: {Count} items, scope {Scope}", gen, key, requirements.Count, scope);
 
+        // What this list's recent marks rule out, taken here on the UI thread.
+        var avoid = host.Avoid.Snapshot(key, DateTimeOffset.UtcNow);
+        buildContext = buildContext with { Avoid = avoid };
+        if (!avoid.IsEmpty)
+            log.Information("Price build {Build} for {Key} skips {Worlds} unreachable worlds and {Pairs} items on a world", gen, key, avoid.Worlds.Count, avoid.Items.Count);
+
         buildTask = Task.Run(async () =>
         {
             try
             {
-                var result = await service.BuildOfferBookAsync(requirements, scope, exclusions, progress, token, listingFilter).ConfigureAwait(false);
+                var result = await service.BuildOfferBookAsync(requirements, scope, exclusions, progress, token, listingFilter, avoid: avoid).ConfigureAwait(false);
                 // The trade-off options are computed here, on the build task, so the draw thread never runs the search.
                 token.ThrowIfCancellationRequested();
                 IReadOnlyList<PlanOption> options;

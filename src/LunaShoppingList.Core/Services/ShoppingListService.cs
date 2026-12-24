@@ -41,6 +41,7 @@ public sealed class ShoppingListService
     /// <param name="ct">Cancellation.</param>
     /// <param name="listingFilter">Optional listing-age filter passed to <see cref="OfferBookBuilder.Build"/>; <c>null</c> keeps every listing.</param>
     /// <param name="leaveOut">Listings not to offer, one entry per listing (<see cref="MissingStacks.Without"/>); removed before the age filter. <c>null</c> removes nothing.</param>
+    /// <param name="avoid">What the list's marks rule out (<see cref="AvoidSnapshot.Filter"/>): unreachable worlds, and items not there on a world. <c>null</c> rules out nothing.</param>
     /// <exception cref="InvalidOperationException">The current world is unknown, or Universalis lists no world in the scope.</exception>
     public async Task<OfferBook> BuildOfferBookAsync(
         IReadOnlyList<Requirement> requirements,
@@ -49,7 +50,8 @@ public sealed class ShoppingListService
         IProgress<string>? progress,
         CancellationToken ct,
         ListingFilter? listingFilter = null,
-        IReadOnlyList<StackKey>? leaveOut = null)
+        IReadOnlyList<StackKey>? leaveOut = null,
+        AvoidSnapshot? avoid = null)
     {
         var (merged, allowedWorldIds) = await FetchListingsAsync(requirements, scope, exclusions, progress, ct).ConfigureAwait(false);
 
@@ -75,6 +77,7 @@ public sealed class ShoppingListService
 
         var forOffers = offMarketIds.Count == 0 ? requirements : requirements.Where(r => !offMarketIds.Contains(r.ItemId)).ToList();
         var offered = leaveOut is null ? merged : MissingStacks.Without(merged, leaveOut);
+        offered = avoid?.Filter(offered) ?? offered;
         return OfferBookBuilder.Build(forOffers, offered, allowedWorldIds, exclusions, listingFilter) with { NotOnMarket = notOnMarket };
     }
 

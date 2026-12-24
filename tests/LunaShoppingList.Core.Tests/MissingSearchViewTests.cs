@@ -49,6 +49,69 @@ public class MissingSearchViewTests
     }
 
     [Fact]
+    public void MarkedText_AlsoCountsUnreachableWorlds()
+    {
+        Assert.Equal("1 world unreachable", MissingSearchView.MarkedText(0, 1));
+        Assert.Equal("2 marked, 3 worlds unreachable", MissingSearchView.MarkedText(2, 3));
+    }
+
+    [Fact]
+    public void UnreachableNote_SaysSo() => Assert.Equal("world unreachable", MissingSearchView.UnreachableNote);
+
+    [Fact]
+    public void SkipText_NothingRemembered_IsNull()
+        => Assert.Null(MissingSearchView.SkipText(AvoidSnapshot.Empty, T0, _ => "w", _ => "i"));
+
+    [Fact]
+    public void SkipText_NamesWorldsThenItems_WithMinutesLeftRoundedUp()
+    {
+        var memory = new AvoidMemory();
+        memory.MarkWorld("k", 1, T0);
+        memory.MarkItem("k", 100, 2, T0.AddMinutes(-3));
+        var names = new Dictionary<uint, string> { [1] = "Behemoth", [2] = "Cactuar" };
+
+        var text = MissingSearchView.SkipText(memory.Snapshot("k", T0.AddMinutes(3).AddSeconds(30)), T0.AddMinutes(3).AddSeconds(30), w => names[w], _ => "Ash Lumber");
+
+        Assert.Equal("Skipping: Behemoth (unreachable, 12 min), Ash Lumber on Cactuar (9 min)", text);
+    }
+
+    [Fact]
+    public void SkipText_LeavesOutItemsOfAWorldThatIsUnreachableAnyway()
+    {
+        var memory = new AvoidMemory();
+        memory.MarkWorld("k", 1, T0);
+        memory.MarkItem("k", 100, 1, T0);
+
+        Assert.Equal("Skipping: Behemoth (unreachable, 15 min)", MissingSearchView.SkipText(memory.Snapshot("k", T0), T0, _ => "Behemoth", _ => "Ash Lumber"));
+    }
+
+    [Fact]
+    public void NoListingsText_SaysSoPlainly_WhenNothingSkippedCouldBeWhy()
+    {
+        var memory = new AvoidMemory();
+        memory.MarkItem("k", 200, 1, T0);
+
+        Assert.Equal("No listings in the worlds you chose", MissingSearchView.NoListingsText(100, memory.Snapshot("k", T0), [new StackKey(200, 1, 1, 1, false)]));
+        Assert.Equal("No listings in the worlds you chose", MissingSearchView.NoListingsText(100, AvoidSnapshot.Empty, null));
+    }
+
+    [Theory]
+    [InlineData("world")]
+    [InlineData("item")]
+    [InlineData("leftOut")]
+    public void NoListingsText_PointsAtTheMarks_WhenTheyCouldBeWhy(string skipped)
+    {
+        var memory = new AvoidMemory();
+        if (skipped == "world")
+            memory.MarkWorld("k", 1, T0);
+        if (skipped == "item")
+            memory.MarkItem("k", 100, 1, T0);
+        StackKey[]? leftOut = skipped == "leftOut" ? [new StackKey(100, 1, 1, 1, false)] : null;
+
+        Assert.Equal("Nothing is left outside what you marked", MissingSearchView.NoListingsText(100, memory.Snapshot("k", T0), leftOut));
+    }
+
+    [Fact]
     public void Records_AreNeverDoneByThemselves_AndHoldNothing()
     {
         var reading = Reading(7);

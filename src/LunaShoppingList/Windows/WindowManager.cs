@@ -78,6 +78,9 @@ internal sealed class WindowManager : IWindowHost, IDisposable
 
     public WindowSystem WindowSystem { get; }
 
+    /// <inheritdoc />
+    public AvoidMemory Avoid { get; } = new();
+
     /// <summary>Opens the window for an Artisan list, or brings it to the front if it is already open.</summary>
     public void OpenArtisanList(int id, string name)
     {

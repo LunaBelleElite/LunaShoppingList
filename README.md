@@ -168,12 +168,17 @@ The columns:
 
 ## Sold already? Get a new route for it
 
-Right-click the item's name in the route and pick **Not there**. If you were
-buying several stacks and only some had gone, mark just those. Then press **Find
-items marked as no longer existing** at the top. A second window opens with a new
-route for only what you're still short, without the listings you marked, and your
-first route stays where it is. You can mark things in the new window too. The
-marks aren't saved, and pressing Find prices again clears them.
+Right-click the item's name in the route and pick **Not there**, and that item
+won't be offered on that world again. If you were buying several stacks and only
+some had gone, mark just those. If you can't get to a world at all, right-click
+its name and pick **World unreachable**. Then press **Find new places for marked
+items** at the top. A second window opens with a new route for only what you're
+still short, and your first route stays where it is. You can mark things in the
+new window too.
+
+Marks are remembered for 15 minutes on that list, even if you press Find prices
+again. A line starting **Skipping:** shows what is being left out, and **Clear**
+forgets it all. Marks aren't saved, so reloading the plugin drops them too.
 
 ## It counts down while you buy
 

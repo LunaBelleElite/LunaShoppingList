@@ -161,6 +161,11 @@ public sealed class ResultsWindow : Window, IDisposable
     // generation it was started for, and Update() picks the outcome up on the UI thread only while that generation is current.
     // A new set per route shown. A follow-up window's sets are also kept in shared.FollowUpMarks.
     private MissingStacks marks = new();
+    // What the list's next search skips, as the host's memory had it at the last refresh, and the count of Clear presses this
+    // window's marks have caught up with. UI thread only.
+    private AvoidSnapshot avoid = AvoidSnapshot.Empty;
+    private int seenClears;
+    private readonly Dictionary<uint, string> worldNames = new();
     private readonly object searchGate = new();
     private int searchGeneration;
     private CancellationTokenSource? searchCts;
@@ -313,6 +318,8 @@ public sealed class ResultsWindow : Window, IDisposable
         round = c.Round;
         marks = new MissingStacks();
         round?.Shared.FollowUpMarks.Add(marks);
+        seenClears = host.Avoid.ClearCount(listKey);
+        RefreshAvoid();
         searchNote = string.Empty;
         itemProgress.Clear();
         worldDone.Clear();
@@ -606,6 +613,7 @@ public sealed class ResultsWindow : Window, IDisposable
         // Runs every frame the window is open, collapsed or not, and with the item list hidden. A count only settles when it is
         // seen again after LiveProgress.SettleTime, so every recorded item is observed on this timer, never from Draw.
         TakePendingSearch();
+        RefreshAvoid();
         var now = Environment.TickCount64;
         if (lastObserveMs is long last && now - last < ObserveEveryMs)
             return;
@@ -1224,7 +1232,7 @@ public sealed class ResultsWindow : Window, IDisposable
         {
             ImGui.TextDisabled(item.DroppedListings > 0 && context.MaxAgeHours > 0
                 ? $"No listings newer than {Plural.Of(context.MaxAgeHours, "hour")} ({item.DroppedListings:N0} hidden)"
-                : "No listings in the worlds you chose");
+                : MissingSearchView.NoListingsText(item.ItemId, context.Avoid, round?.LeaveOut));
             return;
         }
 
@@ -1533,6 +1541,8 @@ public sealed class ResultsWindow : Window, IDisposable
             ImGui.SetCursorPosX(rowX + ImGui.GetTreeNodeToLabelSpacing());
             if (DrawWorldLink(w.WorldName, "route"))
                 lifestreamNote = lifestream.GoTo(w.WorldName);
+            // Right click only, so the link's left click still asks Lifestream to travel.
+            DrawWorldMenu(w.WorldId);
             ImGui.SameLine(0, 0);
             // A done world stays where it is, its words dimmed with "done" added.
             var worldIsDone = worldDone.GetValueOrDefault(w.WorldId);
@@ -1628,23 +1638,27 @@ public sealed class ResultsWindow : Window, IDisposable
         }
 
         var marked = marks.MarkedCount;
+        var unreachable = CurrentSummary().Worlds.Count(w => avoid.Worlds.ContainsKey(w.WorldId));
+        var anyMark = marked > 0 || unreachable > 0;
         var clicked = false;
-        ImGui.BeginDisabled(marked == 0 || busy);
+        ImGui.BeginDisabled(!anyMark || busy);
         try
         {
-            clicked = ImGui.Button("Find items marked as no longer existing###findMissing");
+            clicked = ImGui.Button("Find new places for marked items###findMissing");
         }
         finally
         {
             ImGui.EndDisabled();
         }
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Right-click an item name in the route to mark it as not there.");
-        if (marked > 0)
+            ImGui.SetTooltip("Right-click an item name in the route to mark it as not there, or a world name to mark it unreachable.");
+        if (anyMark)
         {
             ImGui.SameLine();
-            ImGui.TextColored(Amber, MissingSearchView.MarkedText(marked));
+            ImGui.TextColored(Amber, MissingSearchView.MarkedText(marked, unreachable));
         }
+
+        DrawSkipRow();
 
         if (busy)
             ImGui.TextDisabled(status);
@@ -1667,6 +1681,95 @@ public sealed class ResultsWindow : Window, IDisposable
             StartSearch();
     }
 
+    /// <summary>While anything is remembered for the list: what searches are skipping, with a button that forgets it all.</summary>
+    private void DrawSkipRow()
+    {
+        if (MissingSearchView.SkipText(avoid, DateTimeOffset.UtcNow, WorldName, Name) is not { } text)
+            return;
+        var clear = ImGui.SmallButton("Clear##skips");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Forget these, and the marks in this list's results windows. Press Find prices to see them again.");
+        ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Text, theme.Palette.TextMuted);
+        ImGui.PushTextWrapPos(0f);
+        try
+        {
+            ImGui.TextUnformatted(text);
+        }
+        finally
+        {
+            ImGui.PopTextWrapPos();
+            ImGui.PopStyleColor();
+        }
+        if (!clear)
+            return;
+        host.Avoid.Clear(listKey);
+        // Follow-up routes already replaced or closed still hold marks the first window's search would carry.
+        foreach (var earlier in shared.FollowUpMarks)
+            earlier.Clear();
+        RefreshAvoid();
+        log.Information("Results {Key}: remembered marks cleared", key);
+    }
+
+    /// <summary>
+    /// Takes the list's memory as it is now and drops this window's marks that it no longer holds (run out, forgotten in another
+    /// window, or cleared), so the notes, ticks, count and search agree with it.
+    /// </summary>
+    private void RefreshAvoid()
+    {
+        var clears = host.Avoid.ClearCount(listKey);
+        if (clears != seenClears)
+        {
+            seenClears = clears;
+            marks.Clear();
+            searchNote = string.Empty;
+        }
+        avoid = host.Avoid.Snapshot(listKey, DateTimeOffset.UtcNow);
+        marks.DropForgotten(avoid);
+    }
+
+    private string WorldName(uint worldId)
+    {
+        if (worldNames.TryGetValue(worldId, out var name))
+            return name;
+        name = worlds.AllWorlds.FirstOrDefault(w => w.Id == worldId)?.Name;
+        if (name == null)
+            return "World " + worldId.ToString(CultureInfo.InvariantCulture);
+        return worldNames[worldId] = name;
+    }
+
+    /// <summary>The right-click menu of a world name in the route.</summary>
+    private void DrawWorldMenu(uint worldId)
+    {
+        if (!ImGui.BeginPopupContextItem($"##worldMenu{worldId}"))
+            return;
+        try
+        {
+            DrawUnreachableEntry(worldId);
+        }
+        finally
+        {
+            ImGui.EndPopup();
+        }
+    }
+
+    /// <summary>The "World unreachable" menu entry. Its tick is the list's memory, so every window of the list agrees.</summary>
+    private void DrawUnreachableEntry(uint worldId)
+    {
+        var set = avoid.Worlds.ContainsKey(worldId);
+        if (!ImGui.MenuItem("World unreachable", string.Empty, set))
+            return;
+        if (set)
+            host.Avoid.ForgetWorld(listKey, worldId);
+        else
+            host.Avoid.MarkWorld(listKey, worldId, DateTimeOffset.UtcNow);
+        searchNote = string.Empty;
+        RefreshAvoid();
+        log.Information(set
+            ? "Results {Key}: world {WorldId} no longer marked unreachable"
+            : "Results {Key}: world {WorldId} marked unreachable", key, worldId);
+    }
+
     /// <summary>The right-click menu of a route line's item name: the whole line, and each stack when there are several. A tick takes the mark back.</summary>
     private void DrawNotThereMenu(uint worldId, RouteLine line)
     {
@@ -1683,6 +1786,7 @@ public sealed class ResultsWindow : Window, IDisposable
                     marks.MarkLine(worldId, line);
                 MarksChanged(worldId, line.ItemId, !all);
             }
+            DrawUnreachableEntry(worldId);
             if (line.Stacks.Count < 2)
                 return;
             ImGui.Separator();
@@ -1703,6 +1807,8 @@ public sealed class ResultsWindow : Window, IDisposable
     private void MarksChanged(uint worldId, uint itemId, bool marked)
     {
         searchNote = string.Empty;
+        host.Avoid.Record(listKey, marks, itemId, worldId, marked, DateTimeOffset.UtcNow);
+        RefreshAvoid();
         log.Information(marked
             ? "Results {Key}: item {ItemId} on world {WorldId} marked not there, {Count} stacks marked in all"
             : "Results {Key}: item {ItemId} on world {WorldId} mark taken back, {Count} stacks marked in all", key, itemId, worldId, marks.MarkedCount);
@@ -1710,10 +1816,17 @@ public sealed class ResultsWindow : Window, IDisposable
 
     private void DrawMarkNote(uint worldId, RouteLine line)
     {
+        if (avoid.Worlds.ContainsKey(worldId) && !LineDone(worldId, line.ItemId))
+        {
+            ImGui.TextColored(Amber, MissingSearchView.UnreachableNote);
+            return;
+        }
         var note = MissingSearchView.MarkNote(marks.MarkedOnLine(worldId, line), line.Stacks.Count);
         if (note != null)
             ImGui.TextColored(Amber, note);
     }
+
+    private bool LineDone(uint worldId, uint itemId) => lineProgress.GetValueOrDefault((worldId, itemId)) is { Done: true };
 
     /// <summary>
     /// Starts the price search for what the marks leave short, with the travel scope and listing age limit of the search behind this
@@ -1729,13 +1842,17 @@ public sealed class ResultsWindow : Window, IDisposable
         }
         searchNote = string.Empty;
 
+        RefreshAvoid();
+        RefreshRouteProgress();
+        var skips = avoid;
+
         MissingSearch search;
         BuildContext searchContext;
         try
         {
             // A follow-up window carries what its own search left out. The first window carries what was marked in the follow-ups.
             var carried = round?.LeaveOut ?? shared.FollowUpMarks.SelectMany(m => m.Marked).ToList();
-            search = marks.BuildSearch(CurrentSummary(), carried);
+            search = marks.BuildSearch(CurrentSummary(), carried, skips.Worlds.Keys.ToList(), LineDone);
             if (search.Requirements.Count == 0)
             {
                 searchNote = "Nothing is short, so there is nothing to search for.";
@@ -1752,6 +1869,7 @@ public sealed class ResultsWindow : Window, IDisposable
                 Scope = context.Scope,
                 OnlyWhatILack = shared.OnlyWhatILack,
                 AtBuild = atSearch,
+                Avoid = skips,
             };
         }
         catch (Exception ex)
@@ -1785,15 +1903,15 @@ public sealed class ResultsWindow : Window, IDisposable
         var filter = new ListingFilter(maxAgeHours > 0 ? TimeSpan.FromHours(maxAgeHours) : null, DateTimeOffset.UtcNow);
         var report = new SearchProgress(this, gen);
         var startedMs = Environment.TickCount64;
-        log.Information("Results {Key}: search for missing items starting: {Count} items, {LeftOut} listings left out, scope {Scope}",
-            key, requirements.Count, leaveOut.Count, searchContext.Scope);
+        log.Information("Results {Key}: search for missing items starting: {Count} items, {LeftOut} listings left out, {Worlds} unreachable worlds and {Pairs} items on a world skipped, scope {Scope}",
+            key, requirements.Count, leaveOut.Count, skips.Worlds.Count, skips.Items.Count, searchContext.Scope);
 
         searchTasks.RemoveAll(t => t.IsCompleted);
         searchTasks.Add(Task.Run(async () =>
         {
             try
             {
-                var found = await priceService.BuildOfferBookAsync(requirements, searchContext.Scope, new ExclusionState(), report, token, filter, leaveOut).ConfigureAwait(false);
+                var found = await priceService.BuildOfferBookAsync(requirements, searchContext.Scope, new ExclusionState(), report, token, filter, leaveOut, skips).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 IReadOnlyList<PlanOption> options;
                 try

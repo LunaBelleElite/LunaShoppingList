@@ -23,6 +23,9 @@ internal sealed record BuildContext(IReadOnlyDictionary<uint, int> Held, IReadOn
     /// <summary>The owned counts of every ticked item when the build started, for live progress. Empty gives no progress.</summary>
     public IReadOnlyDictionary<uint, OwnedReading> AtBuild { get; init; } = new Dictionary<uint, OwnedReading>();
 
+    /// <summary>What the list's memory ruled out when the prices were asked for.</summary>
+    public AvoidSnapshot Avoid { get; init; } = AvoidSnapshot.Empty;
+
     /// <summary>Nothing subtracted and no age limit.</summary>
     public static readonly BuildContext None = new(new Dictionary<uint, int>(), [], 0);
 }
@@ -72,6 +75,9 @@ internal interface IWindowHost
     /// Called on the UI thread.
     /// </summary>
     void ShowMissing(string key, MissingResult result);
+
+    /// <summary>The "Not there" and "World unreachable" marks remembered per list key, shared by all of a list's windows.</summary>
+    AvoidMemory Avoid { get; }
 
     /// <summary>The list window for <paramref name="key"/> was closed: dispose it and cancel its build. Its results window stays open.</summary>
     void CloseList(string key);

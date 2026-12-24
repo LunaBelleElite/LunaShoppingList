@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0.0 - 2026-12-23
+
+- **Not there** now rules out the item on that whole world, so a new route can't send you straight back.
+- You can right-click a world name in the route and mark it **World unreachable**.
+- Both marks are remembered for 15 minutes on that list, even through Find prices, until you press **Clear**.
+
 ## 1.7.0.0 - 2026-12-17
 
 - You can now sort by more than one column at once.

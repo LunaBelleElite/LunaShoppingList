@@ -63,12 +63,14 @@ public sealed class MissingStacks
             marks.Remove(key);
     }
 
-    /// <summary>Takes back every mark on the listings the line has, so none of its stacks reads as marked.</summary>
+    /// <summary>
+    /// Takes back every mark of the line's item on the world, including those on stacks a re-plan has since moved off the line, so
+    /// none stays behind to keep the item skipped.
+    /// </summary>
     public void UnmarkLine(uint worldId, RouteLine line)
     {
         ArgumentNullException.ThrowIfNull(line);
-        for (var i = 0; i < line.Stacks.Count; i++)
-            marks.Remove(Key(worldId, line, i));
+        UnmarkAll(worldId, line.ItemId);
     }
 
     /// <summary>The line's distinct listings in line order, with how many of each it has and how many are marked.</summary>
@@ -83,7 +85,7 @@ public sealed class MissingStacks
 
     /// <summary>
     /// One click on the entry of a listing: marks one more of it, or takes all its marks back when every one on the line is
-    /// marked. True when it marked.
+    /// marked. True when it marked. When that leaves no stack on the line marked, hidden marks of the item on the world go too.
     /// </summary>
     public bool Toggle(uint worldId, RouteLine line, int stackIndex)
     {
@@ -93,6 +95,8 @@ public sealed class MissingStacks
         if (marked >= OnLine(worldId, line, key))
         {
             marks.Remove(key);
+            if (MarkedOnLine(worldId, line) == 0)
+                UnmarkAll(worldId, line.ItemId);
             return false;
         }
 
@@ -103,6 +107,20 @@ public sealed class MissingStacks
     /// <summary>Every mark, one entry each: what another window's search carries so these listings are not offered again.</summary>
     public IReadOnlyList<StackKey> Marked => marks.SelectMany(m => Enumerable.Repeat(m.Key, m.Value)).ToList();
 
+    /// <summary>Whether any listing of the item on the world is marked, on the route shown or not.</summary>
+    public bool AnyMarked(uint worldId, uint itemId) => marks.Keys.Any(k => k.WorldId == worldId && k.ItemId == itemId);
+
+    /// <summary>
+    /// Drops the marks of every (item, world) the list's memory no longer holds, run out or forgotten elsewhere, so a tick never
+    /// outlives the skip it stands for. A new mark must be recorded in the memory before the snapshot is taken.
+    /// </summary>
+    public void DropForgotten(AvoidSnapshot avoid)
+    {
+        ArgumentNullException.ThrowIfNull(avoid);
+        foreach (var key in marks.Keys.Where(k => !avoid.Items.ContainsKey((k.ItemId, k.WorldId))).ToList())
+            marks.Remove(key);
+    }
+
     /// <summary>Drops every mark.</summary>
     public void Clear() => marks.Clear();
 
@@ -111,8 +129,13 @@ public sealed class MissingStacks
     /// item is short once the marked stacks still on the route are taken off what the route buys. The listings left out are
     /// <paramref name="carried"/> (from earlier rounds), plus, for each item with marks, every marked listing and every listing the
     /// route buys, a listing that is both counting once.
+    /// <para>
+    /// Every line on a world in <paramref name="unreachableWorlds"/> that <paramref name="lineDone"/> (world, item) does not call done
+    /// counts as marked in full, whatever is marked on it, so nothing is counted twice; its item is then treated as a marked one.
+    /// </para>
     /// </summary>
-    public MissingSearch BuildSearch(RouteSummary route, IReadOnlyList<StackKey>? carried = null)
+    public MissingSearch BuildSearch(RouteSummary route, IReadOnlyList<StackKey>? carried = null,
+        IReadOnlyCollection<uint>? unreachableWorlds = null, Func<uint, uint, bool>? lineDone = null)
     {
         ArgumentNullException.ThrowIfNull(route);
         var onRoute = new Dictionary<StackKey, int>();
@@ -124,13 +147,23 @@ public sealed class MissingStacks
                     onRoute[key] = onRoute.GetValueOrDefault(key) + 1;
                 }
 
+        // What the unreachable worlds take away: every line on them not already done, per item and world.
+        var lost = new Dictionary<(uint ItemId, uint WorldId), long>();
+        if (unreachableWorlds is { Count: > 0 })
+            foreach (var world in route.Worlds.Where(w => unreachableWorlds.Contains(w.WorldId)))
+                foreach (var line in world.Lines)
+                    if (lineDone?.Invoke(world.WorldId, line.ItemId) != true)
+                        lost[(line.ItemId, world.WorldId)] = lost.GetValueOrDefault((line.ItemId, world.WorldId)) + line.Quantity;
+
         var requirements = new List<Requirement>();
         foreach (var item in route.Items.OrderBy(i => i.ItemId))
         {
-            long marked = 0, markedOnRoute = 0;
+            var marked = lost.Where(l => l.Key.ItemId == item.ItemId).Sum(l => l.Value);
+            var markedOnRoute = marked;
             foreach (var (key, count) in marks)
             {
-                if (key.ItemId != item.ItemId)
+                // A line lost with its world is already counted in full.
+                if (key.ItemId != item.ItemId || lost.ContainsKey((key.ItemId, key.WorldId)))
                     continue;
                 marked += (long)key.Quantity * count;
                 markedOnRoute += (long)key.Quantity * Math.Min(count, onRoute.GetValueOrDefault(key));
@@ -141,7 +174,7 @@ public sealed class MissingStacks
                 requirements.Add(new Requirement(item.ItemId, (int)units));
         }
 
-        var markedItems = marks.Keys.Select(k => k.ItemId).ToHashSet();
+        var markedItems = marks.Keys.Select(k => k.ItemId).Concat(lost.Keys.Select(l => l.ItemId)).ToHashSet();
         var leaveOut = new List<StackKey>(carried ?? []);
         foreach (var key in marks.Keys.Union(onRoute.Keys.Where(k => markedItems.Contains(k.ItemId))))
         {
@@ -179,6 +212,12 @@ public sealed class MissingStacks
         }
 
         return result;
+    }
+
+    private void UnmarkAll(uint worldId, uint itemId)
+    {
+        foreach (var key in marks.Keys.Where(k => k.WorldId == worldId && k.ItemId == itemId).ToList())
+            marks.Remove(key);
     }
 
     private static int OnLine(uint worldId, RouteLine line, StackKey key)

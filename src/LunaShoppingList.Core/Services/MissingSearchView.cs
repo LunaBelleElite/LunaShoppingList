@@ -27,8 +27,55 @@ public static class MissingSearchView
         return count > 1 ? string.Format(CultureInfo.InvariantCulture, "{0}, {1:N0} of {2:N0}", label, marked, count) : label;
     }
 
+    /// <summary>
+    /// The line for an item with no listing to show: "outside what you marked" when the marks the book was built with (the list's
+    /// memory, or the listings a follow-up search left out) could be why, otherwise the plain one.
+    /// </summary>
+    public static string NoListingsText(uint itemId, AvoidSnapshot builtWith, IReadOnlyList<StackKey>? leftOut)
+    {
+        ArgumentNullException.ThrowIfNull(builtWith);
+        var skipped = builtWith.Worlds.Count > 0
+            || builtWith.Items.Keys.Any(k => k.ItemId == itemId)
+            || leftOut?.Any(k => k.ItemId == itemId) == true;
+        return skipped ? "Nothing is left outside what you marked" : "No listings in the worlds you chose";
+    }
+
+    /// <summary>The note under a route line on a world marked unreachable.</summary>
+    public const string UnreachableNote = "world unreachable";
+
     /// <summary>The text beside the search button.</summary>
-    public static string MarkedText(int marked) => string.Format(CultureInfo.InvariantCulture, "{0:N0} marked", marked);
+    public static string MarkedText(int marked, int unreachableWorlds = 0)
+    {
+        var stacks = string.Format(CultureInfo.InvariantCulture, "{0:N0} marked", marked);
+        if (unreachableWorlds <= 0)
+            return stacks;
+        var worlds = Plural.Of(unreachableWorlds, "world") + " unreachable";
+        return marked <= 0 ? worlds : stacks + ", " + worlds;
+    }
+
+    /// <summary>The line saying what searches are skipping and for how much longer, or null when nothing is.</summary>
+    public static string? SkipText(AvoidSnapshot avoid, DateTimeOffset now, Func<uint, string> worldName, Func<uint, string> itemName)
+    {
+        ArgumentNullException.ThrowIfNull(avoid);
+        ArgumentNullException.ThrowIfNull(worldName);
+        ArgumentNullException.ThrowIfNull(itemName);
+
+        int MinutesLeft(DateTimeOffset markedAt) => Math.Max(1, (int)Math.Ceiling((markedAt + AvoidMemory.Lifetime - now).TotalMinutes));
+
+        var parts = avoid.Worlds
+            .Select(w => (Name: worldName(w.Key), Minutes: MinutesLeft(w.Value)))
+            .OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(w => string.Format(CultureInfo.InvariantCulture, "{0} (unreachable, {1} min)", w.Name, w.Minutes))
+            // An item on a world that is unreachable anyway is not listed on its own.
+            .Concat(avoid.Items
+                .Where(i => !avoid.Worlds.ContainsKey(i.Key.WorldId))
+                .Select(i => (Item: itemName(i.Key.ItemId), World: worldName(i.Key.WorldId), Minutes: MinutesLeft(i.Value)))
+                .OrderBy(i => i.Item, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(i => i.World, StringComparer.OrdinalIgnoreCase)
+                .Select(i => string.Format(CultureInfo.InvariantCulture, "{0} on {1} ({2} min)", i.Item, i.World, i.Minutes)))
+            .ToList();
+        return parts.Count == 0 ? null : "Skipping: " + string.Join(", ", parts);
+    }
 
     /// <summary>
     /// The records of the follow-up window's own route tracker: one per item with a reading taken when its search started. Nothing
